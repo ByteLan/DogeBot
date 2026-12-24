@@ -140,6 +140,38 @@ describe('douyin-im-proto', () => {
     expect(decoded.messages[0].msgType).toBe(8);
   });
 
+  it('decodes fallback MessageBody inside Response.f6 for cmd in 100..599 and cmd=500 without f5', () => {
+    const selfMsg = buildMessageBody({
+      convId: '7717716404731986491',
+      convType: 2,
+      serverMsgId: 7722920553362809999n,
+      convShortId: 7717716404731986491n,
+      msgType: 8,
+      sender: 998877665544n,
+      content: JSON.stringify({ aweType: 800, itemId: '7722028638048229999' }),
+      createTimeMs: 1798132570222
+    });
+    const cmd100Response = concatBytes(
+      fieldVarint(1, 100),
+      fieldBytes(6, fieldBytes(100, fieldBytes(2, selfMsg)))
+    );
+    const decoded100 = decodeDouyinImWsPushFrame(fieldBytes(8, cmd100Response));
+    expect(decoded100.isHeartbeat).toBe(false);
+    expect(decoded100.cmd).toBe(100);
+    expect(decoded100.messages).toHaveLength(1);
+    expect(decoded100.messages[0].serverMessageId).toBe('7722920553362809999');
+    expect(decoded100.messages[0].sender).toBe('998877665544');
+
+    const cmd500Alt = concatBytes(
+      fieldVarint(1, 500),
+      fieldBytes(6, fieldBytes(500, fieldBytes(9, selfMsg)))
+    );
+    const decoded500Alt = decodeDouyinImWsPushFrame(fieldBytes(8, cmd500Alt));
+    expect(decoded500Alt.cmd).toBe(500);
+    expect(decoded500Alt.messages).toHaveLength(1);
+    expect(extractAwemeIdsFromImMessage(decoded500Alt.messages[0]).awemeIds).toEqual(['7722028638048229999']);
+  });
+
   it('decodes HTTP protobuf messages and extracts aweme IDs from msgType 8/105/114 and text links', () => {
     const m8 = buildMessageBody({
       convId: '7717716404731986491',
