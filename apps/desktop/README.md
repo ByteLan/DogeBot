@@ -88,6 +88,16 @@ pnpm dev
 
 开机自启读取与修改使用固定的 `settings:get-startup` / `settings:set-startup` IPC，仅允许主窗口的本地应用页面调用。聊天历史仍只缓存在内存中。
 
+## 调试与网络抓包（开发排障）
+
+桌面端默认不开放任何调试端口。仅在开发排障时通过环境变量显式开启本地调试服务（严格绑定 `127.0.0.1`，不修改 `preload`/`renderer` IPC 边界，远程网页无法访问）：
+
+- `DOGEBOT_DEBUG_PORT`：1–65535，设置后在主进程启动本地 HTTP 调试服务，支持窗口列表、打开抖音窗口、导航、脚本求值、DOM 查询/快照、点击/输入、截图、CDP 命令透传，以及 HTTP/WebSocket 网络抓包控制与有界内存查询。
+- `DOGEBOT_DEBUG_TOKEN`：可选，设置后调试服务校验 `x-debug-token` 或 `Authorization: Bearer <token>`。
+- `DOGEBOT_REMOTE_DEBUGGING_PORT`：可选，1–65535，设置后向 Chromium 传递 `--remote-debugging-port`。
+
+配套零依赖命令行脚本：`apps/desktop/scripts/debug-cli.mjs`（如 `DOGEBOT_DEBUG_PORT=19222 node scripts/debug-cli.mjs health`）。
+
 ## 抖音收藏监听
 
 桌面端支持多个独立监听任务，每个任务拥有独立窗口、调度周期、显示策略和启动/停止开关；使用相同浏览器身份（partition）的任务共享抖音登录态，不同身份相互隔离。
@@ -96,6 +106,10 @@ pnpm dev
 - 每任务配置收藏页、收藏接口基础路径、完整请求 URL 包含筛选和 `clickText`，可选择只刷新不点击、后台隐藏、点击失败显示及停止后销毁窗口。
 - URL 字段支持输入、历史选择和删除非默认历史项；执行中匹配的 fetch/XHR 响应会继续捕获。
 - 提取 `aweme_list[].aweme_id` 后提交 `/api/douyin/aweme-records`；server 按 `(user_id, click_text, aweme_id)` 去重，只有真正新增项触发对应分组的飞书订阅，不补发库存。
+- 支持三种添加来源方式：
+  1. **收藏夹 / 喜欢（可视化直选，双栈，新任务默认）**：一键读取当前登录账号的「我的喜欢」「全部收藏」及全部具体收藏夹（含准确 `collects_id_str` 与视频数），支持自定义入库分组名与真实收藏夹点击名分离；默认优先 **方案一 `page-hook`（现有稳定 `fetch`/`XHR` hook）**，备选 **方案二 `cdp-network`（CDP 内核网络层完整响应体）**，两侧均内置错误检测与一键切换重启提示。
+  2. **抖音群聊 IM（双栈）**：默认优先 **方案 B（CDP 监听 `frontier-im.douyin.com` WS + `imapi.douyin.com` Protobuf 解码）**，单窗口支持按 `conversation_id` 监听指定群聊（含「读取群列表」自动发现）；备选 **方案 A（常驻页面 DOM `MutationObserver` + React Fiber）**。两侧均内置错误检测与一键切换重启提示。
+  3. **自定义链接匹配（兜底）**：完整保留原有 `favoriteUrl` / `collectListUrl` / `requestUrlFilter` 手动配置与历史记录。
 
 完整任务配置、调度和异常交互见[监听产品规格](../../product-spec/douyin/monitor.md)，入库和分发规则见[分发规格](../../product-spec/douyin/library-and-delivery.md)。
 

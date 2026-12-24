@@ -35,4 +35,32 @@
 
 验收关注：多任务互不阻塞、partition 登录隔离/共享、匹配筛选、短长周期切换、停止/删除时窗口回收、新任务默认值不修改旧任务、上传失败提示。
 
-代码：[配置与兼容](../../apps/desktop/src/renderer/storage.ts)、[页面](../../apps/desktop/src/renderer/components/DouyinMonitorCard.tsx)、[单任务 UI](../../apps/desktop/src/renderer/components/DouyinTaskCard.tsx)、[调度](../../apps/desktop/src/main/douyin/monitor.ts)、[捕获](../../apps/desktop/src/main/douyin/capture.ts)。
+## 三种监听来源
+
+桌面端「抖音监控」支持三种添加来源方式，旧配置无 `taskKind` 时一律兼容归为 `http-list`；新增任务默认使用 `account-source`：
+
+| 来源方式 | `taskKind` | 配置与底层链路 |
+| --- | --- | --- |
+| **收藏夹 / 喜欢（可视化直选，双栈）** | `account-source` | 点击「读取收藏夹与喜欢」自动从 `/aweme/v1/web/user/profile/self/` 与 `/aweme/v1/web/collects/list/`（严格使用 19 位 `collects_id_str` 避免精度丢失）获取「我的喜欢」「全部收藏」与具体收藏夹名及数量。采集方案支持双栈隔离：**方案一 `page-hook`（默认优先，沿用现有 `douyin-preload.cjs` fetch/XHR hook）** 与 **方案二 `cdp-network`（备选，CDP `Network.getResponseBody` 完整无截断读取）**。连续 2 轮捕获超时、点击失败、响应空 `aweme_id` 或 CDP 异常时提示一键切换并重启；未登录优先提示扫码登录。具体收藏夹支持将页面点击名 `clickTargetText` 与服务端入库分组名 `clickText` 分离 |
+| **抖音群聊 IM（可视化直选，双栈）** | `im-group` | 默认方案 B（CDP 协议解码），备选方案 A（DOM `MutationObserver` + React Fiber），带双向错误检测与一键切换提示 |
+| **自定义链接匹配（高级兜底）** | `http-list` | 保留完整 `favoriteUrl`、`collectListUrl`、`requestUrlFilter`、`clickText`、`skipClick` 手动配置与历史记录 |
+
+## 监听类型：抖音群聊 IM 监听（双栈）
+
+除了收藏/喜欢列表等 HTTP 接口监听（`http-list`，默认），任务可切换为 **抖音群聊 IM 监听**（`im-group`），支持两套监听栈并默认优先方案 B：
+
+| 字段 / 行为 | 规则与默认值 |
+| --- | --- |
+| 监听方案 `imStrategy` | 默认 `network-proto`（方案 B：CDP 网络协议解码）；备选 `dom-fiber`（方案 A：常驻页面 DOM `MutationObserver` + React Fiber） |
+| 目标群 `imGroupId` / `imGroupName` | 以 `conversation_id` 为唯一标识（避免同名不同 ID 群误匹配），支持从已捕获的 `get_info_list` 自动发现并下拉选择 |
+| 入库分组 `clickText` | 与接口监听共用 `/api/douyin/aweme-records` 入库分组与飞书订阅分发 |
+| 首次拉取历史视频 `imIncludeHistory` | 默认关闭：仅上报启动时间水位线（`createTimeMs >= startedAtMs`）之后的新消息，防止历史消息刷屏 |
+| 去重与提取 | 按 `server_message_id` 去重（消除 `frontier-im.douyin.com` 双 WS 连接重复推送）；提取 `msg_type` `8`/`105`/`114` 等卡片中的 `itemId` 以及文本中的直链与 `v.douyin.com` 短链 |
+
+### 双向错误检测与一键切换提示
+
+- **方案 B（优先）**：常驻登录窗口无需打开聊天面板，只读监听 `wss://frontier-im.douyin.com/ws/v2` 的 `cmd=500` 推包与 `imapi.douyin.com` 消息响应。检测到 CDP 挂载失败、连续 3 次 Protobuf 解码失败、IM 长连接未建立/断开超过 20 秒或目标群未匹配时，展示警告/错误提示并提供 **「切换至方案 A 并重启」** 按钮。
+- **方案 A（备选）**：自动打开消息面板并定位进入目标群聊，使用 `MutationObserver` + React Fiber 监听新渲染消息。检测到未找到消息面板、未找到目标群、消息容器丢失、React Fiber 不可读或监听中断时，展示提示并提供 **「切换至方案 B 并重启」** 按钮。
+- 两者检测到未登录状态时均优先提示扫码登录，不误导切换方案。
+
+代码：[配置与兼容](../../apps/desktop/src/renderer/storage.ts)、[页面](../../apps/desktop/src/renderer/components/DouyinMonitorCard.tsx)、[单任务 UI](../../apps/desktop/src/renderer/components/DouyinTaskCard.tsx)、[调度](../../apps/desktop/src/main/douyin/monitor.ts)、[捕获](../../apps/desktop/src/main/douyin/capture.ts)、[IM 协议解码](../../apps/desktop/src/shared/douyin-im-proto.ts)、[IM 监听](../../apps/desktop/src/main/douyin/im-monitor.ts)。

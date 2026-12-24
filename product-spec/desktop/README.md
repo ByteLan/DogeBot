@@ -23,6 +23,8 @@ UI 优先复用 Arco Design 组件与图标，保持紧凑间距、明确层级�
 
 desktop 包含 main、preload、renderer、shared 四层；渲染页面通过固定桥接调用窗口、系统设置和监控能力。窗口/设置 IPC 只允许本地应用主窗口调用，避免远程抖音页面调用系统控制。
 
+本地调试服务默认关闭，仅在显式配置 `DOGEBOT_DEBUG_PORT` 时监听 `127.0.0.1`（可选 `DOGEBOT_DEBUG_TOKEN` 鉴权），用于开发期自动化抓包与 DOM 探查；网络抓包结果仅保存于有界内存缓存，不暴露给渲染进程或远程页面。
+
 打包入口为应用目录内的 `pnpm package:win` / `pnpm package:mac`，产物输出 `apps/desktop/release/`。打包完成不代表在目标系统验收通过；当前版本没有自动更新产品流程。
 
 验收关注：四工作区与登录页的一致标题栏、窄窗口、无 tooltip 的窗口按钮、Win/Linux 托盘、macOS 原生按钮及 Dock、退出与隐藏的数据生命周期差异。
