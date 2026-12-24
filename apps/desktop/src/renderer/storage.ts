@@ -153,7 +153,12 @@ export function readStoredTasks() {
   const legacyCollectsId = localStorage.getItem('dogebot.douyinCollectsId') || '';
   const legacySkipClick = localStorage.getItem('dogebot.douyinSkipClick') === '1';
   if (legacyClickText || legacyCollectsId) {
-    return [createDefaultTask({ clickText: legacyClickText, requestUrlFilter: legacyCollectsId, skipClick: legacySkipClick })];
+    return [createDefaultTask({
+      taskKind: 'http-list',
+      clickText: legacyClickText,
+      requestUrlFilter: legacyCollectsId,
+      skipClick: legacySkipClick
+    })];
   }
   return [createDefaultTask()];
 }
