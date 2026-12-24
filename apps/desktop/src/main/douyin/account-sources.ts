@@ -31,11 +31,6 @@ function findPartitionForWindow(win: BrowserWindow): string | undefined {
 function findWindowForPartition(partition: string): BrowserWindow | undefined {
   const loginWin = state.loginWindows.get(partition);
   if (loginWin && !loginWin.isDestroyed()) return loginWin;
-  for (const runner of state.runners.values()) {
-    if (runner.task.partition === partition && runner.window && !runner.window.isDestroyed()) {
-      return runner.window;
-    }
-  }
   return undefined;
 }
 

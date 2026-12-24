@@ -71,7 +71,10 @@ export function normalizeDouyinTask(task: unknown): DouyinTaskConfig | undefined
   };
   if (taskKind === 'im-group') {
     if (!normalized.clickText || (!imGroupId && !imGroupName)) return undefined;
-    if (!isValidHttpUrl(normalized.favoriteUrl)) normalized.favoriteUrl = douyinUrl;
+    // IM 群聊任务与收藏/喜欢列表采集彻底隔离，清理可能残留的旧字段。
+    normalized.favoriteUrl = douyinUrl;
+    normalized.collectListUrl = '';
+    normalized.requestUrlFilter = '';
     return normalized;
   }
   if (!normalized.favoriteUrl || !normalized.collectListUrl || !normalized.requestUrlFilter || !normalized.clickText) return undefined;
@@ -80,6 +83,8 @@ export function normalizeDouyinTask(task: unknown): DouyinTaskConfig | undefined
 }
 
 export function isCollectListUrl(url: string, task: DouyinTaskConfig) {
+  if (task.taskKind === 'im-group') return false;
+  if (!task.collectListUrl || !task.requestUrlFilter) return false;
   try {
     const parsed = new URL(url);
     return `${parsed.origin}${parsed.pathname}` === normalizeCollectListBaseUrl(task.collectListUrl)

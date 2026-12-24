@@ -97,6 +97,12 @@ export function syncRunnerCaptureConfig(runner: DouyinRunner) {
   if (!douyinUsePageHookCapture) return;
   const win = runner.window;
   if (!win || win.isDestroyed()) return;
+  if (runner.task.taskKind === 'im-group') {
+    // IM 群聊任务显式禁用 page-hook 列表接口采集，避免与收藏/喜欢任务串线。
+    win.webContents.send(DouyinIpc.updateCaptureConfig, { collectListEndpoints: [] });
+    logDouyin('capture config synced', { taskId: runner.taskId, collectListEndpoints: [] });
+    return;
+  }
   const base = normalizeCollectListBaseUrl(runner.task.collectListUrl);
   const collectListEndpoints = base ? [base] : [defaultCollectListUrl];
   win.webContents.send(DouyinIpc.updateCaptureConfig, { collectListEndpoints });

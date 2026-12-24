@@ -10,7 +10,7 @@ function sendCapturedCollectsVideoList(payload) {
   ipcRenderer.send('douyin:collects-video-list-captured', payload);
 }
 
-function normalizeCollectListEndpoints(value) {
+function normalizeCollectListEndpoints(value, allowEmpty = false) {
   if (!Array.isArray(value)) return [collectListEndpoint];
   const result = [];
   const seen = new Set();
@@ -20,6 +20,7 @@ function normalizeCollectListEndpoints(value) {
     seen.add(next);
     result.push(next);
   }
+  if (allowEmpty && result.length === 0) return [];
   return result.length > 0 ? result : [collectListEndpoint];
 }
 
@@ -44,12 +45,14 @@ function appendPageScript(source) {
 }
 
 function injectCaptureConfig(endpoints) {
+  const persistToStorage = endpoints.length > 0
+    ? `try { window.localStorage.setItem(${JSON.stringify(collectListConfigStorageKey)}, JSON.stringify(${JSON.stringify(endpoints)})); } catch {}`
+    : '';
   const source = `
     (() => {
       window.__dogebotDouyinCollectListEndpoints = ${JSON.stringify(endpoints)};
-      try {
-        window.localStorage.setItem(${JSON.stringify(collectListConfigStorageKey)}, JSON.stringify(${JSON.stringify(endpoints)}));
-      } catch {}
+      window.__dogebotDouyinCollectListEndpointsConfigured = true;
+      ${persistToStorage}
     })();
   `;
   return appendPageScript(source);
@@ -89,14 +92,17 @@ function injectPageHook() {
       const hookEvent = ${JSON.stringify(hookEvent)};
       const defaultCollectListEndpoint = ${JSON.stringify(collectListEndpoint)};
       const getCollectListEndpoints = () => {
+        if (window.__dogebotDouyinCollectListEndpointsConfigured && Array.isArray(window.__dogebotDouyinCollectListEndpoints)) {
+          return window.__dogebotDouyinCollectListEndpoints;
+        }
         const endpoints = Array.isArray(window.__dogebotDouyinCollectListEndpoints) ? window.__dogebotDouyinCollectListEndpoints : [];
-          if (endpoints.length > 0) return endpoints;
-          try {
-            const stored = JSON.parse(window.localStorage.getItem(${JSON.stringify(collectListConfigStorageKey)}) || '[]');
-            return Array.isArray(stored) && stored.length > 0 ? stored : [defaultCollectListEndpoint];
-          } catch {
-            return [defaultCollectListEndpoint];
-          }
+        if (endpoints.length > 0) return endpoints;
+        try {
+          const stored = JSON.parse(window.localStorage.getItem(${JSON.stringify(collectListConfigStorageKey)}) || '[]');
+          return Array.isArray(stored) && stored.length > 0 ? stored : [defaultCollectListEndpoint];
+        } catch {
+          return [defaultCollectListEndpoint];
+        }
       };
       const isCollectListApiUrl = (url) => {
         if (!url) return false;
@@ -240,7 +246,7 @@ try {
   });
 }
 ipcRenderer.on('douyin:update-capture-config', (_event, payload) => {
-  collectListEndpoints = normalizeCollectListEndpoints(payload && payload.collectListEndpoints);
+  collectListEndpoints = normalizeCollectListEndpoints(payload && payload.collectListEndpoints, true);
   try {
     const installed = installPageHookWithConfig();
     ipcRenderer.send('douyin:hook-log', {

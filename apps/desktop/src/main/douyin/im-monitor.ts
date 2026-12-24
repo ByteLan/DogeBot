@@ -42,6 +42,7 @@ const IM_MESSAGE_PATHS = [
   '/v1/message/get_by_conversation',
   '/v1/message/get_message_by_init',
   '/v1/message/get_message_by_index_v2_range/',
+  '/v1/message/send',
   '/v3/message/get_user_message'
 ];
 
@@ -49,6 +50,7 @@ const IM_WS_HOST = 'frontier-im.douyin.com';
 const IM_API_HOST = 'imapi.douyin.com';
 const PROTO_FAIL_THRESHOLD = 3;
 const WS_CONNECT_TIMEOUT_MS = 20_000;
+const IM_CLOCK_SKEW_GRACE_MS = 3_000;
 const NETWORK_HEALTH_CHECK_INTERVAL_MS = 10_000;
 const NETWORK_HEALTH_FIRST_DELAY_MS = 15_000;
 const DOM_DRAIN_INTERVAL_MS = 2_000;
@@ -58,6 +60,38 @@ const SHORT_URL_MAX_REDIRECTS = 3;
 
 let groupListenerRegistered = false;
 let statePublisher: (() => void) | undefined;
+const windowActiveImWs = new WeakMap<BrowserWindow, Map<string, string>>();
+const windowNonImWs = new WeakMap<BrowserWindow, Set<string>>();
+const navResetAttached = new WeakSet<BrowserWindow>();
+
+function getOrCreateWindowImWs(win: BrowserWindow): Map<string, string> {
+  let map = windowActiveImWs.get(win);
+  if (!map) {
+    map = new Map<string, string>();
+    windowActiveImWs.set(win, map);
+  }
+  return map;
+}
+
+function getOrCreateWindowNonImWs(win: BrowserWindow): Set<string> {
+  let set = windowNonImWs.get(win);
+  if (!set) {
+    set = new Set<string>();
+    windowNonImWs.set(win, set);
+  }
+  return set;
+}
+
+function attachNavResetListener(win: BrowserWindow) {
+  if (navResetAttached.has(win) || win.isDestroyed()) return;
+  navResetAttached.add(win);
+  win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) {
+      windowActiveImWs.get(win)?.clear();
+      windowNonImWs.get(win)?.clear();
+    }
+  });
+}
 
 export function setImStatePublisher(fn: () => void) {
   statePublisher = fn;
@@ -305,6 +339,29 @@ export function initImGroupDirectoryListener() {
 
   registerCdpMessageListener((win, method, params) => {
     if (win.isDestroyed()) return;
+    if (method === 'Network.webSocketCreated') {
+      const requestId = typeof params.requestId === 'string' ? params.requestId : '';
+      const url = typeof params.url === 'string' ? params.url : '';
+      if (!requestId) return;
+      attachNavResetListener(win);
+      if (url.includes(IM_WS_HOST)) {
+        getOrCreateWindowImWs(win).set(requestId, url);
+        windowNonImWs.get(win)?.delete(requestId);
+      } else {
+        getOrCreateWindowNonImWs(win).add(requestId);
+        windowActiveImWs.get(win)?.delete(requestId);
+      }
+      return;
+    }
+
+    if (method === 'Network.webSocketClosed') {
+      const requestId = typeof params.requestId === 'string' ? params.requestId : '';
+      if (!requestId) return;
+      windowActiveImWs.get(win)?.delete(requestId);
+      windowNonImWs.get(win)?.delete(requestId);
+      return;
+    }
+
     if (method === 'Network.responseReceived') {
       const requestId = typeof params.requestId === 'string' ? params.requestId : '';
       const response = params.response && typeof params.response === 'object'
@@ -346,13 +403,13 @@ export function initImGroupDirectoryListener() {
 }
 
 function findWindowForPartition(partition: string): BrowserWindow | undefined {
+  const loginWin = state.loginWindows.get(partition);
+  if (loginWin && !loginWin.isDestroyed()) return loginWin;
   for (const runner of state.runners.values()) {
-    if (runner.task.partition === partition && runner.window && !runner.window.isDestroyed()) {
+    if (runner.task.taskKind === 'im-group' && runner.task.partition === partition && runner.window && !runner.window.isDestroyed()) {
       return runner.window;
     }
   }
-  const loginWin = state.loginWindows.get(partition);
-  if (loginWin && !loginWin.isDestroyed()) return loginWin;
   return undefined;
 }
 
@@ -532,6 +589,21 @@ function startImNetworkRunner(runner: DouyinRunner) {
   let consecutiveProtoErrors = 0;
   const activeWsIds = new Set<string>();
   const wsUrlByRequestId = new Map<string, string>();
+  const existingImWs = windowActiveImWs.get(win);
+  if (existingImWs && existingImWs.size > 0) {
+    for (const [reqId, url] of existingImWs.entries()) {
+      wsUrlByRequestId.set(reqId, url);
+      activeWsIds.add(reqId);
+    }
+    everConnectedWs = true;
+    setDiagnostic(runner, {
+      strategy: 'network-proto',
+      level: 'info',
+      code: 'ok',
+      message: `方案 B 已连接 IM 长连接（${activeWsIds.size} 条活跃连接）`,
+      connected: true
+    });
+  }
   const pendingMsgRequests = new Set<string>();
   const startedAt = Date.now();
   let disposed = false;
@@ -544,13 +616,23 @@ function startImNetworkRunner(runner: DouyinRunner) {
       if (!runner.imSeenMessageIds) runner.imSeenMessageIds = new Set<string>();
       const accepted = shouldAcceptImMessage(msg, {
         targetGroupId,
-        startedAtMs: runner.imStartedAtMs || startedAt,
+        startedAtMs: (runner.imStartedAtMs || startedAt) - IM_CLOCK_SKEW_GRACE_MS,
         includeHistory: Boolean(runner.task.imIncludeHistory),
         seenMessageIds: runner.imSeenMessageIds
       });
+      const item = accepted ? toImEmitItem(msg) : undefined;
+      logDouyin('im message evaluated', {
+        taskId: runner.taskId,
+        source,
+        conversationId: msg.conversationId,
+        targetGroupId,
+        msgType: msg.msgType,
+        serverMessageId: msg.serverMessageId,
+        accepted,
+        awemeCount: item ? item.awemeIds.length + (item.shortUrls?.length || 0) : 0
+      });
       if (!accepted) continue;
       rememberSeenMessageId(runner, msg.serverMessageId);
-      const item = toImEmitItem(msg);
       if (item) matched.push(item);
     }
     if (matched.length > 0) {
@@ -608,13 +690,35 @@ function startImNetworkRunner(runner: DouyinRunner) {
 
     if (method === 'Network.webSocketFrameReceived') {
       const requestId = typeof params.requestId === 'string' ? params.requestId : '';
-      if (!requestId || !wsUrlByRequestId.has(requestId)) return;
+      if (!requestId) return;
       const response = params.response && typeof params.response === 'object'
         ? (params.response as { opcode?: unknown; payloadData?: unknown })
         : undefined;
       if (!response || response.opcode !== 2 || typeof response.payloadData !== 'string') return;
+      const knownImWs = wsUrlByRequestId.has(requestId);
+      if (!knownImWs && windowNonImWs.get(win)?.has(requestId)) return;
       const bytes = Buffer.from(response.payloadData, 'base64');
       const decoded = decodeDouyinImWsPushFrame(bytes, gunzipBuffer);
+      if (!knownImWs) {
+        if (!decoded.decodeError && (decoded.cmd === 500 || decoded.messages.length > 0)) {
+          const promotedUrl = `wss://${IM_WS_HOST}/ws/v2`;
+          wsUrlByRequestId.set(requestId, promotedUrl);
+          activeWsIds.add(requestId);
+          getOrCreateWindowImWs(win).set(requestId, promotedUrl);
+          everConnectedWs = true;
+          lastWsDisconnectedAt = 0;
+          consecutiveProtoErrors = 0;
+          setDiagnostic(runner, {
+            strategy: 'network-proto',
+            level: 'info',
+            code: 'ok',
+            message: `方案 B 已连接 IM 长连接（${activeWsIds.size} 条活跃连接）`,
+            connected: true
+          });
+        } else {
+          return;
+        }
+      }
       if (decoded.decodeError) {
         recordProtoError(decoded.decodeError);
         return;
@@ -735,11 +839,10 @@ function startImNetworkRunner(runner: DouyinRunner) {
   const loadTargetPage = async () => {
     try {
       const currentUrl = win.webContents.getURL();
-      const targetUrl = runner.task.favoriteUrl || douyinUrl;
       // 同步触发 Network.enable，不阻塞空窗口首次 loadURL（Electron 34 下对空渲染进程 await Network.enable 可能挂起）。
       const enablePromise = enableNetworkTracking(win).catch(() => undefined);
-      if (!currentUrl.includes('douyin.com')) {
-        await win.loadURL(targetUrl, { userAgent: douyinUserAgent });
+      if (!currentUrl.includes('douyin.com') || currentUrl.includes('/user/self') || activeWsIds.size === 0) {
+        await win.loadURL(douyinUrl, { userAgent: douyinUserAgent });
       }
       await enablePromise;
     } catch (error) {
@@ -760,7 +863,7 @@ function startImNetworkRunner(runner: DouyinRunner) {
     if (win.isDestroyed()) return;
     consecutiveProtoErrors = 0;
     void enableNetworkTracking(win).catch(() => undefined);
-    await win.loadURL(runner.task.favoriteUrl || douyinUrl, { userAgent: douyinUserAgent });
+    await win.loadURL(douyinUrl, { userAgent: douyinUserAgent });
   };
 
   runner.imCleanup = () => {

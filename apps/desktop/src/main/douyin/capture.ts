@@ -77,6 +77,7 @@ function emitCollectListResult(runner: DouyinRunner, data: CollectListData) {
 
 // 抓包 payload 已由 event.sender 定位到具体 runner；仍用 URL 二次校验归属该任务。
 export function handleCapturedCollectsVideoList(runner: DouyinRunner, payload: unknown) {
+  if (runner.task.taskKind === 'im-group') return;
   if (!payload || typeof payload !== 'object') return;
   const data = payload as CollectListData;
   if (typeof data.url !== 'string') {

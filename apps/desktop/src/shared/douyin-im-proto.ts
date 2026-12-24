@@ -300,21 +300,25 @@ export function decodeDouyinImWsPushFrame(
     return { isHeartbeat: false, messages: [], decodeError: 'WS Response Protobuf 解码失败' };
   }
   const cmd = getVarintNumber(responseFields, 1);
-  if (cmd !== 500) {
-    return { isHeartbeat: false, cmd, messages: [] };
-  }
   const bodyField = getNestedFields(responseFields, 6, { gunzip });
-  const notify500 = bodyField ? getNestedFields(bodyField, 500, { gunzip }) : undefined;
-  const msgFields = notify500 ? getNestedFields(notify500, 5, { gunzip }) : undefined;
-  if (!msgFields) {
-    return { isHeartbeat: false, cmd, messages: [] };
+  if (cmd === 500) {
+    const notify500 = bodyField ? getNestedFields(bodyField, 500, { gunzip }) : undefined;
+    const msgFields = notify500 ? getNestedFields(notify500, 5, { gunzip }) : undefined;
+    if (msgFields) {
+      const parsed = parseMessageBodyFields(msgFields);
+      if (parsed) {
+        return { isHeartbeat: false, cmd, messages: [parsed] };
+      }
+    }
   }
-  const parsed = parseMessageBodyFields(msgFields);
-  return {
-    isHeartbeat: false,
-    cmd,
-    messages: parsed ? [parsed] : []
-  };
+  if (bodyField && cmd >= 100 && cmd < 600) {
+    const found = new Map<string, DecodedImMessage>();
+    collectHttpMessages(bodyField, found, 0, 6, gunzip);
+    if (found.size > 0) {
+      return { isHeartbeat: false, cmd, messages: [...found.values()] };
+    }
+  }
+  return { isHeartbeat: false, cmd, messages: [] };
 }
 
 function collectHttpMessages(
