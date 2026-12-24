@@ -1,5 +1,5 @@
 import React, { type Dispatch, type SetStateAction } from 'react';
-import { Alert, Button, Card, Collapse, Form, Grid, Input, InputNumber, Radio, Select, Space, Switch, Tabs, Typography } from '@arco-design/web-react';
+import { Alert, Button, Card, Collapse, Form, Grid, Input, InputNumber, Radio, Select, Space, Switch, Tabs, Tooltip, Typography } from '@arco-design/web-react';
 import { JsonView, allExpanded, collapseAllNested, defaultStyles } from 'react-json-view-lite';
 import { extractAwemeIds } from '../../shared/aweme';
 import { defaultRequestUrlFilter } from '../../shared/constants';
@@ -576,7 +576,11 @@ export function DouyinTaskCard(props: {
         )}
         <Space className="task-actions">
           <Button size="small" onClick={() => onLoginTask(task.partitionId)}>登录</Button>
-          <Button size="small" type="primary" onClick={() => onStartTask(task)}>开始监听</Button>
+          <Tooltip content="已经在监听中" disabled={!running}>
+            <span style={{ display: 'inline-block' }}>
+              <Button size="small" type="primary" disabled={running} onClick={() => onStartTask(task)}>开始监听</Button>
+            </span>
+          </Tooltip>
           <Button size="small" onClick={() => onRefreshTask(task)} disabled={!running || tickRunning}>立即刷新</Button>
           <Button size="small" onClick={() => onStopTask(task)}>停止监听</Button>
         </Space>
