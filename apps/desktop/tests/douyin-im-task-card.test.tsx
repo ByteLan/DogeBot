@@ -27,6 +27,7 @@ afterEach(cleanup);
 function renderCard(params: {
   taskOverrides?: Partial<DouyinTask>;
   taskState?: DouyinTaskState;
+  onStartTask?: (task: DouyinTask) => void;
   onSwitchImStrategy?: (task: DouyinTask, nextStrategy: DouyinImStrategy) => void;
   onSwitchAccountStrategy?: (task: DouyinTask, nextStrategy: DouyinAccountCaptureStrategy) => void;
 }) {
@@ -39,6 +40,7 @@ function renderCard(params: {
     clickText: '测试分组',
     ...params.taskOverrides
   });
+  const onStartTask = params.onStartTask ?? vi.fn();
   const onSwitchImStrategy = params.onSwitchImStrategy ?? vi.fn();
   const onSwitchAccountStrategy = params.onSwitchAccountStrategy ?? vi.fn();
 
@@ -74,7 +76,7 @@ function renderCard(params: {
       statusText="等待执行"
       updateDouyinTask={vi.fn()}
       removeDouyinTask={vi.fn()}
-      onStartTask={vi.fn()}
+      onStartTask={onStartTask}
       onStopTask={vi.fn()}
       onRefreshTask={vi.fn()}
       onSetTaskHidden={vi.fn()}
@@ -86,7 +88,7 @@ function renderCard(params: {
     />
   );
 
-  return { task, onSwitchImStrategy, onSwitchAccountStrategy };
+  return { task, onStartTask, onSwitchImStrategy, onSwitchAccountStrategy };
 }
 
 describe('DouyinTaskCard IM dual-stack diagnostics', () => {
@@ -271,5 +273,50 @@ describe('DouyinTaskCard IM dual-stack diagnostics', () => {
     expect(screen.getByText('CDP 网络层连续 2 次读取响应体失败')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '切换至页面 Hook 并重启' }));
     expect(onSwitchToHook).toHaveBeenCalledWith(taskCdp, 'page-hook');
+  });
+
+  it('disables start button with tooltip when running and enables it when stopped', async () => {
+    const onStartRunning = vi.fn();
+    renderCard({
+      onStartTask: onStartRunning,
+      taskState: {
+        taskId: 'im-test-1',
+        running: true,
+        mode: 'short',
+        currentIntervalSeconds: 10,
+        shortIntervalSeconds: 10,
+        longIntervalSeconds: 60,
+        sameIdsCount: 0,
+        retryLimit: 3,
+        nextRunAt: '',
+        tickRunning: false,
+        windowOpen: true,
+        hidden: false,
+        activeTaskLabel: '',
+        taskKind: 'im-group',
+        imStrategy: 'network-proto',
+        imConnected: true,
+        imMatchedCount: 0
+      }
+    });
+
+    const startBtnRunning = screen.getByRole('button', { name: '开始监听' });
+    expect(startBtnRunning.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(startBtnRunning);
+    expect(onStartRunning).not.toHaveBeenCalled();
+
+    if (startBtnRunning.parentElement) {
+      fireEvent.mouseEnter(startBtnRunning.parentElement);
+    }
+    expect(await screen.findByText('已经在监听中')).toBeTruthy();
+
+    cleanup();
+
+    const onStartStopped = vi.fn();
+    const { task: stoppedTask } = renderCard({ onStartTask: onStartStopped });
+    const startBtnStopped = screen.getByRole('button', { name: '开始监听' });
+    expect(startBtnStopped.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(startBtnStopped);
+    expect(onStartStopped).toHaveBeenCalledWith(stoppedTask);
   });
 });
