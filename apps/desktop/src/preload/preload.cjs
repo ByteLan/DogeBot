@@ -56,6 +56,22 @@ contextBridge.exposeInMainWorld('douyin', {
     console.log('[douyin preload] getTasksState');
     return ipcRenderer.invoke('douyin:get-tasks-state');
   },
+  listImGroups: (partition) => {
+    console.log('[douyin preload] listImGroups', partition);
+    return ipcRenderer.invoke('douyin:list-im-groups', partition);
+  },
+  refreshImGroups: (partition) => {
+    console.log('[douyin preload] refreshImGroups', partition);
+    return ipcRenderer.invoke('douyin:refresh-im-groups', partition);
+  },
+  listAccountSources: (partition) => {
+    console.log('[douyin preload] listAccountSources', partition);
+    return ipcRenderer.invoke('douyin:list-account-sources', partition);
+  },
+  refreshAccountSources: (partition) => {
+    console.log('[douyin preload] refreshAccountSources', partition);
+    return ipcRenderer.invoke('douyin:refresh-account-sources', partition);
+  },
   onClickResult: (listener) => {
     const handler = (_event, data) => listener(data);
     ipcRenderer.on('douyin:click-result', handler);

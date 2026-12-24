@@ -23,6 +23,10 @@ export const DouyinIpc = {
   stopAll: 'douyin:stop-all',
   setTaskHidden: 'douyin:set-task-hidden',
   getTasksState: 'douyin:get-tasks-state',
+  listImGroups: 'douyin:list-im-groups',
+  refreshImGroups: 'douyin:refresh-im-groups',
+  listAccountSources: 'douyin:list-account-sources',
+  refreshAccountSources: 'douyin:refresh-account-sources',
   // main -> renderer
   clickResult: 'douyin:click-result',
   collectsVideoList: 'douyin:collects-video-list',

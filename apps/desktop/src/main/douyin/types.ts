@@ -1,5 +1,5 @@
 import type { BrowserWindow } from 'electron';
-import type { DouyinTaskConfig } from '../../shared/types.js';
+import type { DouyinAccountDiagnostic, DouyinImDiagnostic, DouyinTaskConfig } from '../../shared/types.js';
 
 export type DouyinCollectCaptureMode = 'page-hook' | 'fetch-debugger';
 
@@ -30,4 +30,16 @@ export type DouyinRunner = {
   runHidden: boolean;
   pendingCapture?: DouyinPendingCapture;
   seenIds: string[];
+  imConnected?: boolean;
+  imDiagnostic?: DouyinImDiagnostic;
+  imMatchedCount?: number;
+  imStartedAtMs?: number;
+  imSeenMessageIds?: Set<string>;
+  imCleanup?: () => void;
+  imRefresh?: () => Promise<void>;
+  accountDiagnostic?: DouyinAccountDiagnostic;
+  accountConsecutiveTimeouts?: number;
+  accountConsecutiveBodyErrors?: number;
+  accountCdpCleanup?: () => void;
+  accountClickFailedLastTick?: boolean;
 };

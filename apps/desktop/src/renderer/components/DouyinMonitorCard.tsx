@@ -1,6 +1,6 @@
 import React, { type Dispatch, type SetStateAction } from 'react';
 import { Alert, Button, Card, Collapse, Form, Grid, InputNumber, Space, Switch, Typography } from '@arco-design/web-react';
-import type { DouyinEvent, DouyinPartition, DouyinTask, DouyinTaskState } from '../types';
+import type { DouyinAccountCaptureStrategy, DouyinAccountSourcesInfo, DouyinEvent, DouyinImGroupInfo, DouyinImStrategy, DouyinPartition, DouyinTask, DouyinTaskState } from '../types';
 import { DouyinTaskCard } from './DouyinTaskCard';
 import { PartitionManagerCard } from './PartitionManagerCard';
 
@@ -31,6 +31,14 @@ export function DouyinMonitorCard(props: {
   favoriteUrlOptions: string[];
   collectListUrlOptions: string[];
   requestUrlFilterOptions: string[];
+  accountSourcesByPartition: Record<string, DouyinAccountSourcesInfo>;
+  accountSourcesLoadingPartition: string;
+  onLoadAccountSources: (partitionId: string, refresh: boolean) => void;
+  onSwitchAccountStrategy: (task: DouyinTask, nextStrategy: DouyinAccountCaptureStrategy) => void;
+  imGroupsByPartition: Record<string, DouyinImGroupInfo[]>;
+  imGroupsLoadingPartition: string;
+  onLoadImGroups: (partitionId: string, refresh: boolean) => void;
+  onSwitchImStrategy: (task: DouyinTask, nextStrategy: DouyinImStrategy) => void;
   douyinTaskStatusMap: Record<string, string>;
   douyinTaskEvents: Record<string, DouyinEvent[]>;
   updateDouyinTask: (taskId: string, patch: Partial<DouyinTask>) => void;
@@ -69,6 +77,14 @@ export function DouyinMonitorCard(props: {
     favoriteUrlOptions,
     collectListUrlOptions,
     requestUrlFilterOptions,
+    accountSourcesByPartition,
+    accountSourcesLoadingPartition,
+    onLoadAccountSources,
+    onSwitchAccountStrategy,
+    imGroupsByPartition,
+    imGroupsLoadingPartition,
+    onLoadImGroups,
+    onSwitchImStrategy,
     douyinTaskStatusMap,
     douyinTaskEvents,
     updateDouyinTask,
@@ -193,6 +209,14 @@ export function DouyinMonitorCard(props: {
             favoriteUrlOptions={favoriteUrlOptions}
             collectListUrlOptions={collectListUrlOptions}
             requestUrlFilterOptions={requestUrlFilterOptions}
+            accountSources={accountSourcesByPartition[task.partitionId]}
+            accountSourcesLoading={accountSourcesLoadingPartition === task.partitionId}
+            onLoadAccountSources={onLoadAccountSources}
+            onSwitchAccountStrategy={onSwitchAccountStrategy}
+            imGroups={imGroupsByPartition[task.partitionId] || []}
+            imGroupsLoading={imGroupsLoadingPartition === task.partitionId}
+            onLoadImGroups={onLoadImGroups}
+            onSwitchImStrategy={onSwitchImStrategy}
             events={douyinTaskEvents[task.id] || []}
             statusText={douyinTaskStatusMap[task.id] || '未开始'}
             updateDouyinTask={updateDouyinTask}

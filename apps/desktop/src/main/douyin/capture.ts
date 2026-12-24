@@ -36,7 +36,7 @@ function buildCollectListResult(task: DouyinTaskConfig, data: CollectListData) {
   };
 }
 
-function checkAndUpdateSeenIds(runner: DouyinRunner, awemeIds: string[]) {
+export function checkAndUpdateSeenIds(runner: DouyinRunner, awemeIds: string[]) {
   if (awemeIds.length === 0) return false;
   let seenList = runner.seenIds;
   const seenSet = new Set(seenList);
@@ -86,6 +86,13 @@ export function handleCapturedCollectsVideoList(runner: DouyinRunner, payload: u
   if (!isCollectListUrl(data.url, runner.task)) {
     logDouyin('ignored collect list payload', { taskId: runner.taskId, url: data.url, source: data.source });
     return;
+  }
+  // account-source 双栈隔离：cdp-network 与 page-hook 互不串包，便于独立验收与故障判定。
+  if (runner.task.taskKind === 'account-source') {
+    const strategy = runner.task.accountCaptureStrategy === 'cdp-network' ? 'cdp-network' : 'page-hook';
+    const isCdpSource = data.source === 'cdp-network';
+    if (strategy === 'cdp-network' && !isCdpSource) return;
+    if (strategy === 'page-hook' && isCdpSource) return;
   }
   const pending = runner.pendingCapture;
   if (!runner.running && !pending) {

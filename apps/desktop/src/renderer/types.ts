@@ -1,6 +1,35 @@
-import type { DesktopSettingsBridge, DesktopWindowBridge, DouyinTaskConfig, DouyinMonitorSharedConfig, DouyinTaskState, DouyinPartition } from '../shared/types';
+import type {
+  DesktopSettingsBridge,
+  DesktopWindowBridge,
+  DouyinAccountCaptureStrategy,
+  DouyinAccountDiagnostic,
+  DouyinAccountSourceType,
+  DouyinAccountSourcesInfo,
+  DouyinCollectFolderInfo,
+  DouyinImDiagnostic,
+  DouyinImGroupInfo,
+  DouyinImStrategy,
+  DouyinMonitorSharedConfig,
+  DouyinPartition,
+  DouyinTaskConfig,
+  DouyinTaskKind,
+  DouyinTaskState
+} from '../shared/types';
 
-export type { DouyinMonitorSharedConfig, DouyinTaskState, DouyinPartition };
+export type {
+  DouyinAccountCaptureStrategy,
+  DouyinAccountDiagnostic,
+  DouyinAccountSourceType,
+  DouyinAccountSourcesInfo,
+  DouyinCollectFolderInfo,
+  DouyinImDiagnostic,
+  DouyinImGroupInfo,
+  DouyinImStrategy,
+  DouyinMonitorSharedConfig,
+  DouyinPartition,
+  DouyinTaskKind,
+  DouyinTaskState
+};
 export type DouyinMonitorTaskPayload = DouyinTaskConfig;
 
 export type Bot = {
@@ -46,6 +75,16 @@ export type DouyinTask = {
   id: string;
   enabled: boolean;
   partitionId: string;
+  taskKind: DouyinTaskKind;
+  accountSourceType: DouyinAccountSourceType;
+  accountCaptureStrategy: DouyinAccountCaptureStrategy;
+  accountFolderId: string;
+  accountFolderName: string;
+  accountSecUid: string;
+  imStrategy: DouyinImStrategy;
+  imGroupId: string;
+  imGroupName: string;
+  imIncludeHistory: boolean;
   favoriteUrl: string;
   collectListUrl: string;
   requestUrlFilter: string;
@@ -68,6 +107,10 @@ export type DouyinBridge = {
   refreshTask: (taskId: string) => Promise<void>;
   setTaskHidden: (taskId: string, hidden: boolean) => Promise<void>;
   getTasksState: () => Promise<Record<string, DouyinTaskState>>;
+  listImGroups: (partition: string) => Promise<DouyinImGroupInfo[]>;
+  refreshImGroups: (partition: string) => Promise<DouyinImGroupInfo[]>;
+  listAccountSources: (partition: string) => Promise<DouyinAccountSourcesInfo>;
+  refreshAccountSources: (partition: string) => Promise<DouyinAccountSourcesInfo>;
   onClickResult: (listener: (data: unknown) => void) => () => void;
   onCollectsVideoList: (listener: (data: unknown) => void) => () => void;
   onTasksState: (listener: (data: Record<string, DouyinTaskState>) => void) => () => void;

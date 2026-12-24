@@ -59,6 +59,24 @@ export function createDefaultTask(partial: Partial<DouyinTask> = {}): DouyinTask
     id: partial.id || createTaskId(),
     enabled: partial.enabled ?? true,
     partitionId: partial.partitionId || DEFAULT_PARTITION_ID,
+    taskKind: partial.taskKind === 'im-group'
+      ? 'im-group'
+      : partial.taskKind === 'http-list'
+        ? 'http-list'
+        : 'account-source',
+    accountSourceType: partial.accountSourceType === 'likes'
+      ? 'likes'
+      : partial.accountSourceType === 'all-collects'
+        ? 'all-collects'
+        : 'collect-folder',
+    accountCaptureStrategy: partial.accountCaptureStrategy === 'cdp-network' ? 'cdp-network' : 'page-hook',
+    accountFolderId: partial.accountFolderId || '',
+    accountFolderName: partial.accountFolderName || '',
+    accountSecUid: partial.accountSecUid || '',
+    imStrategy: partial.imStrategy === 'dom-fiber' ? 'dom-fiber' : 'network-proto',
+    imGroupId: partial.imGroupId || '',
+    imGroupName: partial.imGroupName || '',
+    imIncludeHistory: partial.imIncludeHistory ?? false,
     favoriteUrl: partial.favoriteUrl || defaultFavoriteUrl,
     collectListUrl: partial.collectListUrl || defaultCollectListUrl,
     requestUrlFilter: partial.requestUrlFilter || defaultRequestUrlFilter,
@@ -76,10 +94,30 @@ export function createDefaultTask(partial: Partial<DouyinTask> = {}): DouyinTask
 export function normalizeStoredTask(value: unknown): DouyinTask | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const record = value as Record<string, unknown>;
+  // 旧数据无 taskKind 字段时一律归为自定义链接匹配（http-list），保证向后兼容。
+  const taskKind = record.taskKind === 'im-group'
+    ? 'im-group'
+    : record.taskKind === 'account-source'
+      ? 'account-source'
+      : 'http-list';
   return createDefaultTask({
     id: typeof record.id === 'string' && record.id.trim() ? record.id.trim() : createTaskId(),
     enabled: record.enabled !== false,
     partitionId: typeof record.partitionId === 'string' && record.partitionId.trim() ? record.partitionId.trim() : DEFAULT_PARTITION_ID,
+    taskKind,
+    accountSourceType: record.accountSourceType === 'likes'
+      ? 'likes'
+      : record.accountSourceType === 'all-collects'
+        ? 'all-collects'
+        : 'collect-folder',
+    accountCaptureStrategy: record.accountCaptureStrategy === 'cdp-network' ? 'cdp-network' : 'page-hook',
+    accountFolderId: typeof record.accountFolderId === 'string' ? record.accountFolderId.trim() : '',
+    accountFolderName: typeof record.accountFolderName === 'string' ? record.accountFolderName.trim() : '',
+    accountSecUid: typeof record.accountSecUid === 'string' ? record.accountSecUid.trim() : '',
+    imStrategy: record.imStrategy === 'dom-fiber' ? 'dom-fiber' : 'network-proto',
+    imGroupId: typeof record.imGroupId === 'string' ? record.imGroupId.trim() : '',
+    imGroupName: typeof record.imGroupName === 'string' ? record.imGroupName.trim() : '',
+    imIncludeHistory: Boolean(record.imIncludeHistory),
     favoriteUrl: typeof record.favoriteUrl === 'string' && record.favoriteUrl.trim() ? record.favoriteUrl.trim() : defaultFavoriteUrl,
     collectListUrl: typeof record.collectListUrl === 'string' && record.collectListUrl.trim() ? record.collectListUrl.trim() : defaultCollectListUrl,
     requestUrlFilter: typeof record.requestUrlFilter === 'string' && record.requestUrlFilter.trim()

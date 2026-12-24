@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Menu, Tooltip, Typography } from '@arco-design/web-react';
 import { IconExport, IconMessage, IconRobot, IconSettings, IconVideoCamera } from '@arco-design/web-react/icon';
 import { defaultFavoriteUrl, defaultCollectListUrl, defaultRequestUrlFilter } from '../shared/constants';
+import { buildAccountSourceTaskFields } from '../shared/douyin-account-sources';
 import { isValidHttpUrl } from '../shared/url';
 import { useApi } from './api';
 import { useDouyinBridge } from './douyin/hooks';
@@ -26,7 +27,11 @@ import type {
   Bot,
   BotForm,
   Connection,
+  DouyinAccountCaptureStrategy,
+  DouyinAccountSourcesInfo,
   DouyinEvent,
+  DouyinImGroupInfo,
+  DouyinImStrategy,
   DouyinMonitorTaskPayload,
   DouyinPartition,
   DouyinTask,
@@ -113,6 +118,10 @@ export function App() {
   const [douyinTaskStates, setDouyinTaskStates] = useState<Record<string, DouyinTaskState>>({});
   const [douyinTaskStatusMap, setDouyinTaskStatusMap] = useState<Record<string, string>>({});
   const [douyinTaskEvents, setDouyinTaskEvents] = useState<Record<string, DouyinEvent[]>>({});
+  const [imGroupsByPartition, setImGroupsByPartition] = useState<Record<string, DouyinImGroupInfo[]>>({});
+  const [imGroupsLoadingPartition, setImGroupsLoadingPartition] = useState('');
+  const [accountSourcesByPartition, setAccountSourcesByPartition] = useState<Record<string, DouyinAccountSourcesInfo>>({});
+  const [accountSourcesLoadingPartition, setAccountSourcesLoadingPartition] = useState('');
 
   const loggedIn = Boolean(token);
   const viewingChat = workspaceView === 'chats' && windowVisible;
@@ -275,26 +284,90 @@ export function App() {
   };
 
   const rememberHistories = (payloads: DouyinMonitorTaskPayload[]) => {
-    setFavoriteUrlHistory((current) => mergeHistoryValues(defaultFavoriteUrl, current, payloads.map((task) => task.favoriteUrl)));
-    setCollectListUrlHistory((current) => mergeHistoryValues(defaultCollectListUrl, current, payloads.map((task) => task.collectListUrl)));
-    setRequestUrlFilterHistory((current) => mergeHistoryValues(defaultRequestUrlFilter, current, payloads.map((task) => task.requestUrlFilter)));
+    const httpPayloads = payloads.filter((task) => task.taskKind === 'http-list' || !task.taskKind);
+    if (httpPayloads.length === 0) return;
+    setFavoriteUrlHistory((current) => mergeHistoryValues(defaultFavoriteUrl, current, httpPayloads.map((task) => task.favoriteUrl)));
+    setCollectListUrlHistory((current) => mergeHistoryValues(defaultCollectListUrl, current, httpPayloads.map((task) => task.collectListUrl)));
+    setRequestUrlFilterHistory((current) => mergeHistoryValues(defaultRequestUrlFilter, current, httpPayloads.map((task) => task.requestUrlFilter)));
   };
 
   const buildTaskPayload = (task: DouyinTask, index?: number): DouyinMonitorTaskPayload => {
     const label = index != null ? `任务 ${index + 1}` : '任务';
+    const clickText = task.clickText.trim();
+    if (!clickText) throw new Error(`${label} 缺少 clickText（入库分组名）`);
+    if (task.taskKind === 'account-source') {
+      const sourceInfo = accountSourcesByPartition[task.partitionId];
+      if (task.accountSourceType === 'collect-folder' && !task.accountFolderId.trim()) {
+        throw new Error(`${label} 请先读取并选择具体收藏夹`);
+      }
+      const mapped = buildAccountSourceTaskFields({
+        sourceType: task.accountSourceType,
+        folderId: task.accountFolderId,
+        folderName: task.accountFolderName,
+        secUid: task.accountSecUid || sourceInfo?.secUid
+      });
+      if (!mapped.requestUrlFilter) {
+        throw new Error(`${label} 缺少收藏夹 ID（collects_id）`);
+      }
+      return {
+        id: task.id,
+        partition: partitionElectronId(task.partitionId),
+        taskKind: 'account-source',
+        accountSourceType: task.accountSourceType,
+        accountCaptureStrategy: task.accountCaptureStrategy,
+        accountFolderId: task.accountFolderId.trim(),
+        accountFolderName: task.accountFolderName.trim(),
+        ...(mapped.clickTargetText ? { clickTargetText: mapped.clickTargetText } : {}),
+        favoriteUrl: mapped.favoriteUrl,
+        collectListUrl: mapped.collectListUrl,
+        requestUrlFilter: mapped.requestUrlFilter,
+        clickText,
+        skipClick: mapped.skipClick,
+        runHidden: task.runHidden,
+        showOnClickFailure: task.showOnClickFailure,
+        shortIntervalSeconds: task.shortIntervalSeconds,
+        longIntervalSeconds: task.longIntervalSeconds,
+        retryLimit: task.retryLimit,
+        destroyOnStop: task.destroyOnStop
+      };
+    }
+    if (task.taskKind === 'im-group') {
+      const imGroupId = task.imGroupId.trim();
+      const imGroupName = task.imGroupName.trim();
+      if (!imGroupId && !imGroupName) throw new Error(`${label} 请选择或填写目标群 ID / 群名称`);
+      return {
+        id: task.id,
+        partition: partitionElectronId(task.partitionId),
+        taskKind: 'im-group',
+        imStrategy: task.imStrategy,
+        imGroupId,
+        imGroupName,
+        imIncludeHistory: task.imIncludeHistory,
+        favoriteUrl: task.favoriteUrl.trim() || 'https://www.douyin.com',
+        collectListUrl: task.collectListUrl.trim(),
+        requestUrlFilter: task.requestUrlFilter.trim(),
+        clickText,
+        skipClick: true,
+        runHidden: task.runHidden,
+        showOnClickFailure: task.showOnClickFailure,
+        shortIntervalSeconds: task.shortIntervalSeconds,
+        longIntervalSeconds: task.longIntervalSeconds,
+        retryLimit: task.retryLimit,
+        destroyOnStop: task.destroyOnStop
+      };
+    }
     const favoriteUrl = task.favoriteUrl.trim();
     const collectListUrl = task.collectListUrl.trim();
     const requestUrlFilter = task.requestUrlFilter.trim();
-    const clickText = task.clickText.trim();
     if (!favoriteUrl) throw new Error(`${label} 缺少 favoriteUrl`);
     if (!collectListUrl) throw new Error(`${label} 缺少 collectListUrl`);
     if (!requestUrlFilter) throw new Error(`${label} 缺少 URL 筛选字符串`);
-    if (!clickText) throw new Error(`${label} 缺少 clickText`);
     if (!isValidHttpUrl(favoriteUrl)) throw new Error(`${label} 的 favoriteUrl 不是有效 URL`);
     if (!isValidHttpUrl(collectListUrl)) throw new Error(`${label} 的 collectListUrl 不是有效 URL`);
     return {
       id: task.id,
       partition: partitionElectronId(task.partitionId),
+      taskKind: 'http-list',
       favoriteUrl,
       collectListUrl,
       requestUrlFilter,
@@ -307,6 +380,56 @@ export function App() {
       retryLimit: task.retryLimit,
       destroyOnStop: task.destroyOnStop
     };
+  };
+
+  const loadAccountSources = async (partitionId: string, refresh: boolean) => {
+    try {
+      setAccountSourcesLoadingPartition(partitionId);
+      const partition = partitionElectronId(partitionId);
+      const bridge = requireDouyinBridge();
+      const info = refresh
+        ? await bridge.refreshAccountSources(partition)
+        : await bridge.listAccountSources(partition);
+      setAccountSourcesByPartition((prev) => ({ ...prev, [partitionId]: info }));
+      setDouyinStatus(
+        info.folders.length > 0 || info.secUid
+          ? `已读取 ${info.folders.length} 个收藏夹${info.favoritingCount ? `、喜欢 ${info.favoritingCount} 条` : ''}`
+          : '暂未捕获到收藏夹列表，请确认已登录并重试'
+      );
+    } catch (error) {
+      setDouyinStatus(error instanceof Error ? error.message : '读取收藏夹与喜欢失败');
+    } finally {
+      setAccountSourcesLoadingPartition('');
+    }
+  };
+
+  const loadImGroups = async (partitionId: string, refresh: boolean) => {
+    try {
+      setImGroupsLoadingPartition(partitionId);
+      const partition = partitionElectronId(partitionId);
+      const bridge = requireDouyinBridge();
+      const groups = refresh
+        ? await bridge.refreshImGroups(partition)
+        : await bridge.listImGroups(partition);
+      setImGroupsByPartition((prev) => ({ ...prev, [partitionId]: groups }));
+      setDouyinStatus(groups.length > 0 ? `已读取 ${groups.length} 个抖音群聊` : '暂未捕获到群聊列表，请确认已登录并刷新抖音页面');
+    } catch (error) {
+      setDouyinStatus(error instanceof Error ? error.message : '读取抖音群列表失败');
+    } finally {
+      setImGroupsLoadingPartition('');
+    }
+  };
+
+  const switchDouyinAccountStrategy = (task: DouyinTask, nextStrategy: DouyinAccountCaptureStrategy) => {
+    const updated: DouyinTask = { ...task, accountCaptureStrategy: nextStrategy };
+    updateDouyinTask(task.id, { accountCaptureStrategy: nextStrategy });
+    void startDouyinTask(updated);
+  };
+
+  const switchDouyinImStrategy = (task: DouyinTask, nextStrategy: DouyinImStrategy) => {
+    const updated: DouyinTask = { ...task, imStrategy: nextStrategy };
+    updateDouyinTask(task.id, { imStrategy: nextStrategy });
+    void startDouyinTask(updated);
   };
 
   const openDouyinLogin = async (partitionId: string) => {
@@ -485,6 +608,14 @@ export function App() {
             favoriteUrlOptions={favoriteUrlOptions}
             collectListUrlOptions={collectListUrlOptions}
             requestUrlFilterOptions={requestUrlFilterOptions}
+            accountSourcesByPartition={accountSourcesByPartition}
+            accountSourcesLoadingPartition={accountSourcesLoadingPartition}
+            onLoadAccountSources={loadAccountSources}
+            onSwitchAccountStrategy={switchDouyinAccountStrategy}
+            imGroupsByPartition={imGroupsByPartition}
+            imGroupsLoadingPartition={imGroupsLoadingPartition}
+            onLoadImGroups={loadImGroups}
+            onSwitchImStrategy={switchDouyinImStrategy}
             douyinTaskStatusMap={douyinTaskStatusMap}
             douyinTaskEvents={douyinTaskEvents}
             updateDouyinTask={updateDouyinTask}

@@ -52,7 +52,14 @@ export function useDouyinBridge(params: {
         : extractAwemeIds(body);
       const taskText = payload.taskClickText || '未命名任务';
       if (!isTimeoutEvent) {
-        addTaskEvent(taskId, `${taskText} · ${payload.url || payload.taskCollectListUrl || 'collects/video/list'}`, body ?? payload);
+        const sourceLabel = payload.source === 'im-ws-proto'
+          ? 'IM-WS 协议'
+          : payload.source === 'im-http-proto'
+            ? 'IM-HTTP 协议'
+            : payload.source === 'im-dom-fiber'
+              ? 'IM-DOM/Fiber'
+              : payload.url || payload.taskCollectListUrl || 'collects/video/list';
+        addTaskEvent(taskId, `${taskText} · ${sourceLabel}`, body ?? payload);
       }
       if (payload.error) {
         const errorText = isTimeoutEvent ? payload.error : `接口捕获失败：${payload.error}`;
