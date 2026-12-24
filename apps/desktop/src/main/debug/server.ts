@@ -1,6 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { gunzipSync } from 'node:zlib';
 import { BrowserWindow } from 'electron';
 import { DebugCaptureStore, type DebugCaptureStartOptions, type DebugWsDirection } from '../../shared/debug-capture.js';
+import { readGroupPayloads } from '../../shared/debug-im.js';
 import { logDouyin } from '../log.js';
 import { isAllowedNavigationUrl } from '../navigation.js';
 import { chromeVersion, douyinPartition, douyinUserAgent } from '../douyin/constants.js';
@@ -283,13 +285,25 @@ async function handleCdpMessage(win: BrowserWindow, method: string, params: Reco
     if (!requestId || !response || typeof response.payloadData !== 'string') return;
     const direction: DebugWsDirection = method === 'Network.webSocketFrameReceived' ? 'received' : 'sent';
     const opcode = typeof response.opcode === 'number' ? response.opcode : 1;
-    store.recordWsFrame({
+    const frame = store.recordWsFrame({
       windowId,
       requestId,
       direction,
       opcode,
       payloadData: response.payloadData
     });
+    if (frame?.wsUrl) {
+      try {
+        for (const record of readGroupPayloads(frame, gunzipSync)) {
+          logDouyin('im group payload', JSON.stringify(record));
+        }
+      } catch (error) {
+        logDouyin('im group payload decode failed', {
+          seq: frame.seq,
+          error: error instanceof Error ? error.message : String(error)
+        });
+      }
+    }
     return;
   }
 
@@ -839,6 +853,8 @@ export function startDebugServerIfEnabled() {
     logDouyin('debug server error', error.message);
   });
   server.listen(debugPort, '127.0.0.1', () => {
+    // 调试启动时即记录新建的 IM 连接，否则在会话建立后才开启抓包将无法匹配 URL。
+    store.start({ urlFilter: 'frontier-im.douyin.com', captureResponseBodies: false, maxBodyBytes: 2 * 1024 * 1024 });
     logDouyin('debug server listening', {
       url: `http://127.0.0.1:${debugPort}`,
       authEnabled: Boolean(debugToken)

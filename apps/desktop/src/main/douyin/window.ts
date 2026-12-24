@@ -5,7 +5,7 @@ import { logDouyin } from '../log.js';
 import { isAllowedNavigationUrl, isAllowedWindowOpenUrl } from '../navigation.js';
 import { douyinPreloadPath } from '../paths.js';
 import { defaultCollectListUrl, douyinUrl, douyinUsePageHookCapture } from './constants.js';
-import { attachDouyinDebugger } from './debugger.js';
+import { attachDouyinDebugger, enableNetworkTracking } from './debugger.js';
 import { stopRunner } from './monitor.js';
 import { configureDouyinSession } from './session.js';
 import { state } from './state.js';
@@ -154,6 +154,8 @@ export function openLoginWindow(partition: string) {
   }
   const win = buildDouyinWindow(ses, false);
   state.loginWindows.set(partition, win);
+  // 有的页面只在首次加载时通过 get_message_by_init 返回群目录。空白页上不能等待 CDP 完成。
+  void enableNetworkTracking(win).catch(() => undefined);
   win.on('closed', () => {
     if (state.loginWindows.get(partition) === win) state.loginWindows.delete(partition);
     logDouyin('login window closed', { partition });

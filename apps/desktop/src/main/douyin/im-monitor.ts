@@ -19,6 +19,7 @@ import type {
 import { logDouyin } from '../log.js';
 import { checkAndUpdateSeenIds } from './capture.js';
 import { douyinUrl, douyinUserAgent } from './constants.js';
+import { readImConversationIds } from './im-conversation.js';
 import {
   enableNetworkTracking,
   ensureWindowDebuggerAttached,
@@ -33,14 +34,16 @@ import { wait } from './tasks.js';
 import type { DouyinRunner } from './types.js';
 import { ensureRunnerWindow, openLoginWindow, showDouyinWindowNow } from './window.js';
 
+const IM_INIT_PATH = '/v1/message/get_message_by_init';
 const IM_GROUP_INFO_PATHS = [
+  IM_INIT_PATH,
   '/v2/conversation/get_info_list',
   '/v2/conversation/get_info'
 ];
 
 const IM_MESSAGE_PATHS = [
   '/v1/message/get_by_conversation',
-  '/v1/message/get_message_by_init',
+  IM_INIT_PATH,
   '/v1/message/get_message_by_index_v2_range/',
   '/v1/message/send',
   '/v3/message/get_user_message'
@@ -335,7 +338,7 @@ function isImApiUrl(url: string, paths: string[]): boolean {
 export function initImGroupDirectoryListener() {
   if (groupListenerRegistered) return;
   groupListenerRegistered = true;
-  const pendingGroupRequests = new Map<string, { win: BrowserWindow; partition: string }>();
+  const pendingGroupRequests = new WeakMap<BrowserWindow, Map<string, string>>();
 
   registerCdpMessageListener((win, method, params) => {
     if (win.isDestroyed()) return;
@@ -371,19 +374,24 @@ export function initImGroupDirectoryListener() {
       if (!requestId || !isImApiUrl(url, IM_GROUP_INFO_PATHS)) return;
       const partition = findPartitionForWindow(win);
       if (!partition) return;
-      pendingGroupRequests.set(`${win.id}:${requestId}`, { win, partition });
+      let pending = pendingGroupRequests.get(win);
+      if (!pending) {
+        pending = new Map();
+        pendingGroupRequests.set(win, pending);
+      }
+      pending.set(requestId, partition);
       return;
     }
 
-    if (method === 'Network.loadingFinished') {
+    if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
       const requestId = typeof params.requestId === 'string' ? params.requestId : '';
       if (!requestId) return;
-      const key = `${win.id}:${requestId}`;
-      const entry = pendingGroupRequests.get(key);
-      if (!entry) return;
-      pendingGroupRequests.delete(key);
-      if (entry.win.isDestroyed()) return;
-      void entry.win.webContents.debugger
+      const pending = pendingGroupRequests.get(win);
+      const partition = pending?.get(requestId);
+      if (!partition) return;
+      pending?.delete(requestId);
+      if (method === 'Network.loadingFailed') return;
+      void win.webContents.debugger
         .sendCommand('Network.getResponseBody', { requestId })
         .then((res) => {
           const result = res as { body?: unknown; base64Encoded?: unknown };
@@ -393,8 +401,8 @@ export function initImGroupDirectoryListener() {
             : Buffer.from(result.body, 'utf8');
           const groups = decodeDouyinImGroupsFromProto(bytes, gunzipBuffer);
           if (groups.length > 0) {
-            mergeGroupsIntoCache(entry.partition, groups);
-            logDouyin('im groups discovered', { partition: entry.partition, count: groups.length });
+            mergeGroupsIntoCache(partition, groups);
+            logDouyin('im groups discovered', { partition, count: groups.length });
           }
         })
         .catch(() => undefined);
@@ -442,6 +450,7 @@ async function extractGroupsFromDomFiber(win: BrowserWindow): Promise<DouyinImGr
         const fk = Object.keys(el).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
         return fk ? el[fk] : null;
       };
+      const readIds = ${readImConversationIds.toString()};
       const seen = new Map();
       const nowIso = new Date().toISOString();
       const nodes = Array.from(portal.querySelectorAll('div, li, span, p'));
@@ -450,10 +459,10 @@ async function extractGroupsFromDomFiber(win: BrowserWindow): Promise<DouyinImGr
         for (let i = 0; i < 6 && f; i += 1) {
           const mp = f.memoizedProps;
           const conv = mp?.conversation || mp?.conv || mp?.curConversation || mp?.item;
-          if (conv && (conv.conversationId || conv.conversationShortId) && Number(conv.type) === 2) {
-            const cid = String(conv.conversationId || conv.conversationShortId || '').trim();
-            const cshort = String(conv.conversationShortId || cid).trim();
-            if (!cid || seen.has(cid)) break;
+          const ids = Number(conv?.type) === 2 ? readIds(conv) : undefined;
+          if (ids) {
+            const cid = ids.conversationId;
+            if (seen.has(cid)) break;
             let name = '';
             if (conv.coreInfo && typeof conv.coreInfo.name === 'string') name = conv.coreInfo.name.trim();
             if (!name && typeof conv.name === 'string') name = conv.name.trim();
@@ -464,8 +473,7 @@ async function extractGroupsFromDomFiber(win: BrowserWindow): Promise<DouyinImGr
               if (txt && txt.length <= 60) name = txt;
             }
             seen.set(cid, {
-              conversationId: cid,
-              conversationShortId: cshort || cid,
+              ...ids,
               name: name || cid,
               updatedAt: nowIso
             });
@@ -484,51 +492,36 @@ async function extractGroupsFromDomFiber(win: BrowserWindow): Promise<DouyinImGr
 
 export async function refreshDiscoveredImGroups(partition: string): Promise<DouyinImGroupInfo[]> {
   initImGroupDirectoryListener();
-  let win = findWindowForPartition(partition);
-  if (!win) {
-    win = openLoginWindow(partition);
-  }
-  const currentUrl = win.webContents.getURL();
-  const prevCount = listDiscoveredImGroups(partition).length;
-  // 先发起加载或刷新，避免对尚未加载页面的空 BrowserWindow 同步 await Network.enable 造成阻塞。
-  void enableNetworkTracking(win).catch(() => undefined);
-  if (!currentUrl.includes('douyin.com')) {
-    await win.loadURL(douyinUrl, { userAgent: douyinUserAgent }).catch(() => undefined);
-    await wait(2_500);
-  }
+  const existing = findWindowForPartition(partition);
+  const win = existing ?? openLoginWindow(partition);
+  // 新登录窗口已经开始导航，重复 loadURL 会取消第一批初始化请求。
+  if (existing) void enableNetworkTracking(win).catch(() => undefined);
+  if (!existing || win.webContents.isLoadingMainFrame()) await wait(2_500);
+  if (win.isDestroyed()) return listDiscoveredImGroups(partition);
 
   if (await checkLoginRequired(win)) {
     throw new Error('当前浏览器身份尚未登录抖音，请先扫码登录');
   }
 
-  // 若已有 HTTP 缓存之外需要主动触发发现：展开消息面板以同时兼容 HTTP get_info_list 与本地 SQLite 缓存。
-  if (prevCount === 0 || currentUrl.includes('douyin.com')) {
-    await tryClickMessagesEntry(win).catch(() => false);
-    await wait(2_000);
-    const domGroups = await extractGroupsFromDomFiber(win);
-    if (domGroups.length > 0) {
-      mergeGroupsIntoCache(partition, domGroups);
-      logDouyin('im groups discovered from dom fiber', { partition, count: domGroups.length });
-    }
-  }
-
-  const startedAt = Date.now();
-  const deadline = startedAt + GROUP_REFRESH_WAIT_MS;
-  while (Date.now() < deadline) {
-    const currentGroups = listDiscoveredImGroups(partition);
-    if (currentGroups.length > 0 && (currentGroups.length > prevCount || Date.now() - startedAt > 1_500)) {
-      return currentGroups;
-    }
-    await wait(500);
-    if (win.isDestroyed()) break;
-    const domRetry = await extractGroupsFromDomFiber(win);
-    if (domRetry.length > 0) {
-      mergeGroupsIntoCache(partition, domRetry);
-      return listDiscoveredImGroups(partition);
+  // 消息面板只渲染可见会话，等分批返回的初始化目录稳定后再交给下拉框。
+  const deadline = Date.now() + GROUP_REFRESH_WAIT_MS;
+  let opened = false;
+  let count = 0;
+  let stableSince = 0;
+  while (!win.isDestroyed() && Date.now() < deadline) {
+    if (!opened) opened = await tryClickMessagesEntry(win).catch(() => false);
+    if (opened) mergeGroupsIntoCache(partition, await extractGroupsFromDomFiber(win));
+    const size = state.imGroupCache.get(partition)?.size ?? 0;
+    if (size !== count) {
+      count = size;
+      stableSince = Date.now();
+    } else if (size > 0 && Date.now() - stableSince >= 1_500) {
+      break;
     }
     if (await checkLoginRequired(win)) {
       throw new Error('当前浏览器身份尚未登录抖音，请先扫码登录');
     }
+    await wait(500);
   }
   return listDiscoveredImGroups(partition);
 }
@@ -924,12 +917,14 @@ function buildDomBootstrapScript(params: {
     }
 
     // 校验当前会话是否为目标群
+    const readIds = ${readImConversationIds.toString()};
     let activeConvId = '';
     let f = readFiber(listEl);
     for (let i = 0; i < 25 && f; i += 1) {
       const cur = f.memoizedProps?.curConversation || f.memoizedProps?.conversation;
-      if (cur && (cur.conversationId || cur.conversationShortId)) {
-        activeConvId = String(cur.conversationId || cur.conversationShortId);
+      const ids = readIds(cur);
+      if (ids) {
+        activeConvId = ids.conversationId;
         break;
       }
       f = f.return;
@@ -1114,6 +1109,7 @@ async function tryClickTargetGroup(win: BrowserWindow, targetGroupId: string, ta
     if (!portal) return null;
     const targetId = ${JSON.stringify(targetGroupId)};
     const targetName = ${JSON.stringify(targetGroupName)};
+    const readIds = ${readImConversationIds.toString()};
 
     const readFiber = (el) => {
       const fk = Object.keys(el).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
@@ -1125,7 +1121,7 @@ async function tryClickTargetGroup(win: BrowserWindow, targetGroupId: string, ta
       let f = readFiber(listEl);
       for (let i = 0; i < 25 && f; i += 1) {
         const cur = f.memoizedProps?.curConversation || f.memoizedProps?.conversation;
-        if (cur && targetId && String(cur.conversationId || cur.conversationShortId) === targetId) {
+        if (targetId && readIds(cur)?.conversationId === targetId) {
           return { alreadyInGroup: true };
         }
         f = f.return;
@@ -1142,7 +1138,7 @@ async function tryClickTargetGroup(win: BrowserWindow, targetGroupId: string, ta
         let f = readFiber(el);
         for (let i = 0; i < 6 && f; i += 1) {
           const conv = f.memoizedProps?.conversation || f.memoizedProps?.conv || f.memoizedProps?.item;
-          if (conv && String(conv.conversationId || conv.conversationShortId || '') === targetId) {
+          if (conv && readIds(conv)?.conversationId === targetId) {
             el.scrollIntoView({ block: 'center' });
             const r = el.getBoundingClientRect();
             return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
@@ -1152,7 +1148,7 @@ async function tryClickTargetGroup(win: BrowserWindow, targetGroupId: string, ta
       }
     }
 
-    if (targetName) {
+    if (!targetId && targetName) {
       const byName = candidates.filter((el) => el.children.length === 0 && (el.textContent || '').trim() === targetName);
       if (byName.length > 0) {
         const el = byName[0];

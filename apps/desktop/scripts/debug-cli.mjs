@@ -1,4 +1,6 @@
 import { writeFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const port = process.env.DOGEBOT_DEBUG_PORT || '19222';
 const token = process.env.DOGEBOT_DEBUG_TOKEN || '';
@@ -204,6 +206,37 @@ async function main() {
       if (flags.windowId) qs.set('windowId', flags.windowId);
       const query = qs.toString();
       printJson(await requestJson(`/capture/ws${query ? `?${query}` : ''}`));
+      return;
+    }
+    case 'im-payloads': {
+      const { readGroupPayloads } = await import('../dist/shared/debug-im.js');
+      const qs = new URLSearchParams({
+        direction: 'received', opcode: '2', urlContains: 'frontier-im.douyin.com',
+        includePayload: 'true', limit: '1000'
+      });
+      if (flags.windowId) qs.set('windowId', flags.windowId);
+      let since = Number(flags.sinceSeq || 0);
+      const follow = flags.follow === 'true';
+      do {
+        const { capture } = await requestJson('/capture/status');
+        if (capture.nextWsSeq <= since) since = 0;
+        qs.set('sinceSeq', String(since));
+        const { items } = await requestJson(`/capture/ws/frames?${qs}`);
+        for (const frame of items) {
+          since = frame.seq;
+          try {
+            const records = readGroupPayloads(frame, gunzipSync, flags.group);
+            for (const record of records) {
+              console.log(JSON.stringify(record));
+            }
+          } catch (error) {
+            console.error(`[im-payloads] seq=${frame.seq}: ${error.message}`);
+          }
+        }
+        if (!follow) return;
+        if (!capture.active) throw new Error('请先用 capture-start 开启抓包');
+        await delay(500);
+      } while (follow);
       return;
     }
     case 'ws-frames': {

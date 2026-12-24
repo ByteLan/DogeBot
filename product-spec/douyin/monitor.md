@@ -52,10 +52,12 @@
 | 字段 / 行为 | 规则与默认值 |
 | --- | --- |
 | 监听方案 `imStrategy` | 默认 `network-proto`（方案 B：CDP 网络协议解码）；备选 `dom-fiber`（方案 A：常驻页面 DOM `MutationObserver` + React Fiber） |
-| 目标群 `imGroupId` / `imGroupName` | 以 `conversation_id` 为唯一标识（避免同名不同 ID 群误匹配），支持从已捕获的 `get_info_list` 自动发现并下拉选择 |
+| 目标群 `imGroupId` / `imGroupName` | 「读取群列表」合并当前浏览器身份下 `get_message_by_init`、`get_info_list`、`get_info` 返回的群目录和消息面板中可见的群。只收录群聊，按 `conversation_id` 去重，同名不同 ID 的群分别展示。已指定 ID 时不按同名群替代 |
 | 入库分组 `clickText` | 与接口监听共用 `/api/douyin/aweme-records` 入库分组与飞书订阅分发 |
 | 首次拉取历史视频 `imIncludeHistory` | 默认关闭：仅上报启动时间水位线（`createTimeMs >= startedAtMs`）之后的新消息，防止历史消息刷屏 |
-| 去重与提取 | 按 `server_message_id` 去重（消除 `frontier-im.douyin.com` 双 WS 连接重复推送）；提取 `msg_type` `8`/`105`/`114` 等卡片中的 `itemId` 以及文本中的直链与 `v.douyin.com` 短链 |
+| 去重与提取 | 按 `server_message_id` 去重（消除 `frontier-im.douyin.com` 多连接重复推送）；提取 `msg_type` `8`/`105`/`114` 等卡片中的 `itemId` 以及文本中的直链与 `v.douyin.com` 短链。方案 B 的图文分享（`77`）正文未提供作品 ID 时读取扩展字段 `a:share_item_id`；控制消息和撤回通知不能凭该字段触发入库 |
+
+初始化响应可分批返回，读取群目录时只解析会话元数据，不导入历史消息。消息面板兼容 `conversationId` / `conversationShortId` 与 `id` / `shortId` 两种字段格式。可选范围取决于当前抖音页面实际加载的会话。
 
 ### 双向错误检测与一键切换提示
 

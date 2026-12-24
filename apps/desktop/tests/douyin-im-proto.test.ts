@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { readImConversationIds } from '../src/main/douyin/im-conversation.ts';
+import { readGroupPayloads } from '../src/shared/debug-im.ts';
 import {
   decodeDouyinImGroupsFromProto,
   decodeDouyinImHttpMessages,
@@ -108,6 +110,39 @@ describe('douyin-im-proto', () => {
     ]);
   });
 
+  it('reads only group metadata from get_message_by_init, preserving same-name groups and ignoring history', () => {
+    const conversation = (id: string, type = 2) => concatBytes(
+      fieldString(1, id),
+      fieldVarint(2, BigInt(id)),
+      fieldVarint(3, type),
+      fieldBytes(50, fieldString(5, '同名群'))
+    );
+    const row = (conv: Uint8Array) => fieldBytes(1, concatBytes(
+      fieldBytes(1, conv),
+      fieldBytes(2, conversation('999')) // 即使消息字段看起来像会话，也不能作为群返回
+    ));
+    const first = conversation('7700000000000000001');
+    const second = conversation('7700000000000000002');
+    const packet = fieldBytes(6, fieldBytes(2043, concatBytes(
+      row(first), row(conversation('123', 1)), row(Uint8Array.of(0xff)), row(second), row(first)
+    )));
+    expect(decodeDouyinImGroupsFromProto(packet)).toMatchObject([
+      { conversationId: '7700000000000000001', conversationShortId: '7700000000000000001', name: '同名群' },
+      { conversationId: '7700000000000000002', conversationShortId: '7700000000000000002', name: '同名群' }
+    ]);
+    expect(decodeDouyinImGroupsFromProto(fieldBytes(6, fieldBytes(608, fieldBytes(1, first)))))
+      .toMatchObject([{ conversationId: '7700000000000000001', name: '同名群' }]);
+  });
+
+  it('reads SDK IDs from inherited properties and keeps legacy conversation IDs precise', () => {
+    const expected = { conversationId: '7700000000000000001', conversationShortId: '7700000000000000002' };
+    const sdk = Object.create({ id: expected.conversationId, shortId: expected.conversationShortId });
+    expect(readImConversationIds(sdk)).toEqual(expected);
+    expect(readImConversationIds({ ...expected, id: 'other' })).toEqual(expected);
+    expect(readImConversationIds({ shortId: 7700000000000000001n })?.conversationId).toBe(expected.conversationId);
+    expect(readImConversationIds({ id: Number(expected.conversationId) })).toBeUndefined();
+  });
+
   it('decodes WS cmd=500 push frame, heartbeats, and corrupt frames', () => {
     const heartbeat = decodeDouyinImWsPushFrame(Uint8Array.from([0x08, 0x01]));
     expect(heartbeat.isHeartbeat).toBe(true);
@@ -138,6 +173,44 @@ describe('douyin-im-proto', () => {
     expect(decoded.messages).toHaveLength(1);
     expect(decoded.messages[0].serverMessageId).toBe('7722920553362802225');
     expect(decoded.messages[0].msgType).toBe(8);
+  });
+
+  it('reads image post shares from message ext when the WS content field is empty', () => {
+    const id = '7712345678901234567';
+    const makeFrame = (msgType: number, convType = 2) => {
+      const body = concatBytes(
+        buildMessageBody({
+          convId: '123', convType, serverMsgId: 1234n, convShortId: 123n,
+          msgType, content: '', createTimeMs: 1000
+        }),
+        fieldBytes(9, fieldString(1, 'ignored')),
+        fieldBytes(9, concatBytes(fieldString(1, 'a:share_item_id'), fieldString(2, id))),
+        fieldBytes(9, concatBytes(fieldString(1, 'title_visible'), fieldString(2, 'true')))
+      );
+      return fieldBytes(8, concatBytes(fieldVarint(1, 500), fieldBytes(6, fieldBytes(500, fieldBytes(5, body)))));
+    };
+    const bytes = makeFrame(77);
+    const [photo] = decodeDouyinImWsPushFrame(bytes).messages;
+    expect(photo.content).toBe('');
+    expect(photo.ext).toEqual({ 'a:share_item_id': id });
+    expect(extractAwemeIdsFromImMessage(photo).awemeIds).toEqual([id]);
+    expect(extractAwemeIdsFromImMessage({ ...photo, content: '{"itemId":"111"}' }).awemeIds).toEqual(['111']);
+    expect(extractAwemeIdsFromImMessage({ ...photo, ext: { 'a:share_item_id': 'bad' } }).awemeIds).toEqual([]);
+    expect(extractAwemeIdsFromImMessage({ ...photo, msgType: 50002 }).awemeIds).toEqual([]);
+
+    const frame = {
+      seq: 3, requestId: 'ws1', windowId: 1, timestamp: '2026-01-01T00:00:00Z',
+      direction: 'received' as const, opcode: 2, wsUrl: 'wss://frontier-im.douyin.com/ws/v2?secret=private',
+      payloadBase64: Buffer.from(bytes).toString('base64'), payloadLength: bytes.length
+    };
+    const capture = (data: typeof frame, group?: string) => readGroupPayloads(data, (b) => b, group);
+    const logs = capture(frame, '123');
+    expect(logs).toMatchObject([{ seq: 3, content: '', ext: { 'a:share_item_id': id, title_visible: 'true' }, awemeIds: [id] }]);
+    expect(JSON.stringify(logs)).not.toContain('secret');
+    expect(capture(frame, '999')).toEqual([]);
+    expect(capture({ ...frame, payloadBase64: Buffer.from(makeFrame(77, 1)).toString('base64') })).toEqual([]);
+    expect(capture({ ...frame, payloadBase64: Buffer.from(makeFrame(50002)).toString('base64') }))
+      .toMatchObject([{ msgType: 50002, awemeIds: [], ext: { 'a:share_item_id': id } }]);
   });
 
   it('decodes fallback MessageBody inside Response.f6 for cmd in 100..599 and cmd=500 without f5', () => {

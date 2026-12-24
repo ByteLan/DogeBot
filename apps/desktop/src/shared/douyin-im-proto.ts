@@ -15,6 +15,7 @@ export type DecodedImMessage = {
   msgType: number;
   sender: string;
   content: string;
+  ext?: Record<string, string>;
   createTimeMs: number;
 };
 
@@ -215,23 +216,17 @@ export function decodeDouyinImGroupsFromProto(
   const nowIso = new Date().toISOString();
   const groups = new Map<string, DouyinImGroupInfo>();
 
-  // /v2/conversation/get_info_list -> 6.610.1[]
-  const listBody = getNestedFields(body, 610, { gunzip });
-  if (listBody) {
-    for (const item of getFields(listBody, 1)) {
+  // get_info_list / get_info 直接返回会话；get_message_by_init 的每行将会话和历史消息分开存放。
+  for (const command of [2043, 610, 608]) {
+    const response = getNestedFields(body, command, { gunzip });
+    if (!response) continue;
+    for (const item of getFields(response, 1)) {
       if (item.w !== 2) continue;
-      const convFields = decodeProtoFields(item.raw, { gunzip });
+      const row = decodeProtoFields(item.raw, { gunzip });
+      if (!row) continue;
+      // 6.2043.1[].1 是会话元数据，跳过同级的 .2[] 消息，避免把消息字段误识别为群。
+      const convFields = command === 2043 ? getNestedFields(row, 1, { gunzip }) : row;
       if (!convFields) continue;
-      const group = parseGroupInfoFromConversationFields(convFields, nowIso, { gunzip });
-      if (group) groups.set(group.conversationId, group);
-    }
-  }
-
-  // /v2/conversation/get_info -> 6.608.1
-  const singleBody = getNestedFields(body, 608, { gunzip });
-  if (singleBody) {
-    const convFields = getNestedFields(singleBody, 1, { gunzip });
-    if (convFields) {
       const group = parseGroupInfoFromConversationFields(convFields, nowIso, { gunzip });
       if (group) groups.set(group.conversationId, group);
     }
@@ -240,7 +235,19 @@ export function decodeDouyinImGroupsFromProto(
   return [...groups.values()];
 }
 
-function parseMessageBodyFields(fields: ProtoField[]): DecodedImMessage | undefined {
+function readMessageExt(fields: ProtoField[], includeAll: boolean): Record<string, string> {
+  const ext: Record<string, string> = Object.create(null);
+  for (const field of fields) {
+    if (field.f !== 9 || field.w !== 2) continue;
+    const entry = decodeProtoFields(field.raw);
+    if (!entry) continue;
+    const key = getString(entry, 1);
+    if (key && (includeAll || key === 'a:share_item_id')) ext[key] = getString(entry, 2);
+  }
+  return ext;
+}
+
+function parseMessageBodyFields(fields: ProtoField[], debugGroups = false): DecodedImMessage | undefined {
   const conversationIdField = getField(fields, 1);
   if (!conversationIdField || conversationIdField.w !== 2) return undefined;
   const conversationId = decodeUtf8(conversationIdField.raw)?.trim() ?? '';
@@ -262,6 +269,7 @@ function parseMessageBodyFields(fields: ProtoField[]): DecodedImMessage | undefi
 
   if (conversationType !== 1 && conversationType !== 2 && conversationType !== 3) return undefined;
   if (msgType <= 0 && !content.startsWith('{')) return undefined;
+  const includeExt = debugGroups && conversationType === 2;
 
   return {
     conversationId,
@@ -271,13 +279,15 @@ function parseMessageBodyFields(fields: ProtoField[]): DecodedImMessage | undefi
     msgType,
     sender,
     content,
+    ...(includeExt || msgType === 77 ? { ext: readMessageExt(fields, includeExt) } : {}),
     createTimeMs
   };
 }
 
 export function decodeDouyinImWsPushFrame(
   bytes: Uint8Array,
-  gunzip?: (data: Uint8Array) => Uint8Array
+  gunzip?: (data: Uint8Array) => Uint8Array,
+  options?: { debugGroups?: boolean }
 ): ImWsDecodeResult {
   if (!bytes || bytes.length <= 4) {
     return { isHeartbeat: true, messages: [] };
@@ -305,7 +315,7 @@ export function decodeDouyinImWsPushFrame(
     const notify500 = bodyField ? getNestedFields(bodyField, 500, { gunzip }) : undefined;
     const msgFields = notify500 ? getNestedFields(notify500, 5, { gunzip }) : undefined;
     if (msgFields) {
-      const parsed = parseMessageBodyFields(msgFields);
+      const parsed = parseMessageBodyFields(msgFields, options?.debugGroups);
       if (parsed) {
         return { isHeartbeat: false, cmd, messages: [parsed] };
       }
@@ -313,7 +323,7 @@ export function decodeDouyinImWsPushFrame(
   }
   if (bodyField && cmd >= 100 && cmd < 600) {
     const found = new Map<string, DecodedImMessage>();
-    collectHttpMessages(bodyField, found, 0, 6, gunzip);
+    collectHttpMessages(bodyField, found, 0, 6, gunzip, options?.debugGroups);
     if (found.size > 0) {
       return { isHeartbeat: false, cmd, messages: [...found.values()] };
     }
@@ -326,10 +336,11 @@ function collectHttpMessages(
   out: Map<string, DecodedImMessage>,
   depth: number,
   maxDepth: number,
-  gunzip?: (data: Uint8Array) => Uint8Array
+  gunzip?: (data: Uint8Array) => Uint8Array,
+  debugGroups = false
 ) {
   if (depth > maxDepth) return;
-  const candidate = parseMessageBodyFields(fields);
+  const candidate = parseMessageBodyFields(fields, debugGroups);
   if (candidate) {
     out.set(candidate.serverMessageId, candidate);
     return;
@@ -340,7 +351,7 @@ function collectHttpMessages(
     if (field.raw[0] === 0x7b /* '{' */ || field.raw[0] === 0x5b /* '[' */) continue;
     const nested = decodeProtoFields(field.raw, { gunzip });
     if (nested && nested.length > 0) {
-      collectHttpMessages(nested, out, depth + 1, maxDepth, gunzip);
+      collectHttpMessages(nested, out, depth + 1, maxDepth, gunzip, debugGroups);
     }
   }
 }
@@ -404,9 +415,8 @@ function addNumericId(target: Set<string>, value: unknown) {
   }
 }
 
-export function extractAwemeIdsFromImMessage(msg: { msgType?: number; content?: string }): ImMessageVideoExtract {
+export function extractAwemeIdsFromImMessage(msg: Partial<Pick<DecodedImMessage, 'msgType' | 'content' | 'ext'>>): ImMessageVideoExtract {
   const raw = typeof msg.content === 'string' ? msg.content.trim() : '';
-  if (!raw) return { awemeIds: [], shortUrls: [] };
 
   const awemeSet = new Set<string>();
   const shortSet = new Set<string>();
@@ -441,6 +451,11 @@ export function extractAwemeIdsFromImMessage(msg: { msgType?: number; content?: 
     for (const url of fromRaw.shortUrls) shortSet.add(url);
   }
 
+  // 图文实时帧常只有字段 9 中的作品 ID。50002 等控制消息也可能携带该键，不可当作分享。
+  if (msg.msgType === 77 && awemeSet.size === 0) {
+    const shared = msg.ext?.['a:share_item_id']?.trim();
+    if (shared && /^[1-9]\d{0,19}$/.test(shared)) awemeSet.add(shared);
+  }
   return { awemeIds: [...awemeSet], shortUrls: [...shortSet] };
 }
 

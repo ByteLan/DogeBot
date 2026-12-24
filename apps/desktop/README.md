@@ -98,6 +98,10 @@ pnpm dev
 
 配套零依赖命令行脚本：`apps/desktop/scripts/debug-cli.mjs`（如 `DOGEBOT_DEBUG_PORT=19222 node scripts/debug-cli.mjs health`）。
 
+启动调试服务后默认捕获 `frontier-im.douyin.com` 的 WebSocket 帧，按连接打印所有可解码的群聊消息（含完整 `content`、`ext`、空正文、重复包和撤回）。日志含群聊内容和用户标识，仅在本机排障时使用，建议设置随机 `DOGEBOT_DEBUG_TOKEN`。正常启动不打印这些 payload。
+
+在 `apps/desktop` 运行 `pnpm build` 后，使用与调试客户端相同的端口和令牌执行 `node scripts/debug-cli.mjs im-payloads`，以每行一个 JSON 回查内存中的群聊消息。可选 `--group <conversation_id>`、`--windowId <窗口编号>`、`--sinceSeq <帧序号>`、`--follow`。默认保留最近 1000 个 WS 帧，每帧最多 2 MiB。原帧可用 `ws-frames --sinceSeq <上一帧序号> --payload true` 查询。用 `capture-stop` 停止、`capture-clear` 清空；重新指定 `capture-start` 参数会覆盖默认过滤条件。
+
 ## 抖音收藏监听
 
 桌面端支持多个独立监听任务，每个任务拥有独立窗口、调度周期、显示策略和启动/停止开关；使用相同浏览器身份（partition）的任务共享抖音登录态，不同身份相互隔离。
@@ -108,7 +112,7 @@ pnpm dev
 - 提取 `aweme_list[].aweme_id` 后提交 `/api/douyin/aweme-records`；server 按 `(user_id, click_text, aweme_id)` 去重，只有真正新增项触发对应分组的飞书订阅，不补发库存。
 - 支持三种添加来源方式：
   1. **收藏夹 / 喜欢（可视化直选，双栈，新任务默认）**：一键读取当前登录账号的「我的喜欢」「全部收藏」及全部具体收藏夹（含准确 `collects_id_str` 与视频数），支持自定义入库分组名与真实收藏夹点击名分离；默认优先 **方案一 `page-hook`（现有稳定 `fetch`/`XHR` hook）**，备选 **方案二 `cdp-network`（CDP 内核网络层完整响应体）**，两侧均内置错误检测与一键切换重启提示。
-  2. **抖音群聊 IM（双栈）**：默认优先 **方案 B（CDP 监听 `frontier-im.douyin.com` WS + `imapi.douyin.com` Protobuf 解码）**，单窗口支持按 `conversation_id` 监听指定群聊（含「读取群列表」自动发现）；备选 **方案 A（常驻页面 DOM `MutationObserver` + React Fiber）**。两侧均内置错误检测与一键切换重启提示。
+  2. **抖音群聊 IM（双栈）**：默认优先 **方案 B（CDP 监听 `frontier-im.douyin.com` WS + `imapi.douyin.com` Protobuf 解码）**，单窗口支持按 `conversation_id` 监听指定群聊。「读取群列表」会合并初始化接口 `get_message_by_init`、会话详情接口及消息面板中的群聊。备选 **方案 A（常驻页面 DOM `MutationObserver` + React Fiber）**。两侧均内置错误检测与一键切换重启提示。
   3. **自定义链接匹配（兜底）**：完整保留原有 `favoriteUrl` / `collectListUrl` / `requestUrlFilter` 手动配置与历史记录。
 
 完整任务配置、调度和异常交互见[监听产品规格](../../product-spec/douyin/monitor.md)，入库和分发规则见[分发规格](../../product-spec/douyin/library-and-delivery.md)。
