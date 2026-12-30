@@ -1,9 +1,13 @@
 import { batchLimit, names, username, webhookURL } from './core.mjs';
 import { tiktokPermission } from './network.mjs';
+import { coverPermission } from './covers.mjs';
 
 const el = id => document.getElementById(id);
 const show = (id, flag = true) => { el(id).hidden = !flag; };
 const text = (id, message) => { el(id).textContent = message; };
+const formats = { text: '视频链接', title: '标题卡片', cover: '封面卡片' };
+const updateFormat = () => show('formatHint', el('format').value === 'cover');
+el('format').addEventListener('change', updateFormat);
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 let state;
 let snapshot;
@@ -41,6 +45,8 @@ function displaySettings(open) {
   show('clear', Boolean(state.owner));
   el('owner').value = state.owner || '';
   el('network').checked = state.network;
+  el('format').value = state.format;
+  updateFormat();
   el('url').value = el('secret').value = '';
   el('url').placeholder = state.destination ? state.destination + '，留空保留' : '可留空，仅本地预览';
   el('secret').placeholder = state.signed ? '已设置，留空保留原群密钥' : '开启签名校验时填写';
@@ -79,6 +85,9 @@ async function load(message = '') {
   if (!state.owner) return;
   text('user', '@' + state.owner);
   text('target', state.destination || '仅本地预览');
+  text('delivery', (formats[state.format] || formats.text) +
+    (Object.keys(state.watch).length ? ' · 自动推送已开启' : ' · 自动推送已关闭') +
+    (state.format === 'cover' && state.missingCovers ? ' · 上批有 ' + state.missingCovers + ' 条无封面' : ''));
   for (const key of ['favorites', 'likes', 'sent']) text(key, state[key]);
   const tasks = Object.entries(state.watch).map(([kind, watch]) => taskLabel(kind, watch));
   const pauses = Object.entries(state.paused).map(([kind, reason]) => names[kind] + '已暂停。' + reason);
@@ -114,12 +123,16 @@ async function scan(manualKind) {
   context = { manualKind, kind, preview: items.map(item => item.id), previewUrls: items.map(item => item.url), count: fresh.length };
   const heading = names[kind] + ' · ';
   const batch = fresh.slice(-batchLimit);
+  context.format = state.format;
+  context.revision = state.revision;
+  context.contents = batch.map(item => [item.url, item.title]);
   if (status === 'first') {
     review(heading + '首次记录 ' + items.length + ' 条', '请核对来源。已有内容只记录在本机，不会发送到群里。', items);
   } else if (status === 'gap') {
     review(heading + '未找到已记录的视频', '请确认已回到顶部。你也可以将当前列表全部记为已读，本次不会推送。', items);
   } else if (fresh.length) {
     let info = status === 'many' ? '一次最多推送 10 条，从较早的新增开始。发送后请再次检查。' : '请核对以下链接。全群成员都可以看到推送。';
+    if (state.format === 'cover') info += '发送时上传封面，缺图时保留标题和链接。';
     if (!state.destination) info = '仅本地预览。连接群机器人后需重新记录当前列表。';
     review(heading + '发现 ' + fresh.length + ' 条新增', info, batch);
     text('send', '发送 ' + batch.length + ' 条到 ' + state.destination);
@@ -130,7 +143,7 @@ async function scan(manualKind) {
     let info = '本次由你手动确认来源，无法自动推送。下次请再次检查。';
     if (automatic && !state.destination) info = '当前仅本地预览。请在设置中连接群机器人后再开启推送。';
     if (binding) info = '此页已开启自动推送。关闭标签页会停止检查。';
-    if (canWatch) info = '每分钟检查一次，只推送新增链接。关闭标签页即停止。';
+    if (canWatch) info = '每分钟检查一次，新增作品将以' + formats[state.format] + '推送。关闭标签页即停止。';
     review(heading + '暂无新增', info, []);
     show('watchOptions', Boolean(canWatch));
     el('refresh').value = '0';
@@ -163,11 +176,14 @@ action('settings', async () => {
   if (state.owner && (url || owner !== state.owner) &&
     !confirm('更换账号或群地址会重置已记录的视频。确认保存？')) return;
   const network = el('network').checked;
-  if (network && !await chrome.permissions.request(tiktokPermission)) {
-    throw Error('未授权。可取消勾选「优先读取接口响应」后保存，继续使用网页链接。');
+  const format = el('format').value;
+  const permissions = format === 'cover' ? coverPermission.permissions : [];
+  const origins = [...(network ? tiktokPermission.origins : []), ...(format === 'cover' ? coverPermission.origins : [])];
+  if (origins.length && !await chrome.permissions.request({ permissions, origins })) {
+    throw Error('未获得所选权限，未保存设置。可选择视频链接或标题卡片，并关闭接口监听。');
   }
   await call('setup', { owner, url, secret: el('secret').value,
-    removeSecret: el('removeSecret').checked, network });
+    removeSecret: el('removeSecret').checked, network, format });
   await load(network ? '已保存。请刷新个人主页，再切换到收藏或点赞。' : '已保存。请在个人主页检查列表。');
 }, 'submit');
 action('clear', async () => {
@@ -203,7 +219,7 @@ action('send', async () => {
 action('watch', async () => {
   const refreshMinutes = Number(el('refresh').value);
   const mode = refreshMinutes ? '每 ' + refreshMinutes + ' 分钟刷新后台标签页，并尝试重新选择该列表。' : '只检查已加载的内容。';
-  if (!confirm('将 @' + state.owner + ' 的新增' + names[context.kind] + '链接自动发到 ' + state.destination + '？\n' + mode)) return;
+  if (!confirm('将 @' + state.owner + ' 的新增' + names[context.kind] + '以' + formats[state.format] + '自动发到 ' + state.destination + '？\n' + mode)) return;
   await call('watch', { ...context, refreshMinutes });
   await load(refreshMinutes ? '自动推送已开启。请把此标签页留在后台。' : '自动推送已开启。保持该列表打开，等网页更新后检查。');
 });

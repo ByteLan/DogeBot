@@ -34,7 +34,7 @@ async function setup(t) {
     } },
     alarms: { async create() {}, async clear() {}, async get() {}, onAlarm: event('time') },
     action: { async setBadgeBackgroundColor() {}, async setBadgeText({text}) { calls.badge = text; } },
-    runtime: { getURL: () => ui, onMessage: event('message') }
+    runtime: { id: 'fixture', getURL: () => ui, onMessage: event('message') }
   };
   globalThis.fetch = async (_, opts) => {
     calls.requests.push(JSON.parse(opts.body).content.text);
@@ -107,6 +107,27 @@ test('刷新计时，前台、音频和加载中的标签页都不刷新，重�
   assert.equal(calls.requests.length, 1);
   assert.equal((await run('state')).sent, 1);
   assert.equal(calls.refreshes, 1);
+});
+
+test('恢复列表前只为正在刷新的同一后台标签页放行，切到前台和停止后拒绝', async t => {
+  const { tab, events, due, alarm, run } = await setup(t);
+  const check = (sender = {}, kind = 'likes') => new Promise(resolve => {
+    events.message({ action: 'checkRefresh', kind }, { tab, id: 'fixture', frameId: 0, url: page, ...sender }, resolve);
+  });
+  assert.equal(await check(), false);
+  await due();
+  await alarm();
+  assert.equal(await check(), true);
+  assert.equal(await check({ tab: { id: 7 } }), false);
+  assert.equal(await check({ id: 'other' }), false);
+  assert.equal(await check({ frameId: 2 }), false);
+  assert.equal(await check({ url: page + '2' }), false);
+  assert.equal(await check({}, 'favorites'), false);
+  tab.active = true;
+  assert.equal(await check(), false);
+  tab.active = false;
+  await run('stop');
+  assert.equal(await check(), false);
 });
 
 test('正在恢复页面时点击停止，旧任务不会发送', async t => {

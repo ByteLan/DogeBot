@@ -1,5 +1,7 @@
 import { batchLimit, compare, deliver, profileOwner, refreshChoices, username, videoLinks, webhookURL } from './core.mjs';
 import { readList } from './read-list.mjs';
+import { videoTitle } from './cards.mjs';
+import { checkUploader, coverPermission, prepareItems } from './covers.mjs';
 import { readSnapshot, selectList, setNetworkMode } from './network.mjs';
 
 const local = chrome.storage.local;
@@ -49,18 +51,30 @@ async function profileTab(tabId, owner) {
   if (!tab.url || profileOwner(tab.url) !== owner) throw Error('请打开 @' + owner + ' 的 TikTok 个人主页。');
   return tab;
 }
-async function scan(tabId, config, manualKind, restoreKind = null) {
+async function scan(tabId, config, manualKind, restoreKind = null, includeCover = false) {
   const { owner } = config;
   const tab = await profileTab(tabId, owner);
   if (restoreKind && tab.active !== false) throw Error('刷新时切到了前台，请确认列表后重新开启。');
   const [frame] = await chrome.scripting.executeScript({
-    target: { tabId }, func: readList, args: [owner, manualKind || null, restoreKind]
+    target: { tabId }, func: readList, args: [owner, manualKind || null, restoreKind, includeCover]
   }).catch(() => { throw Error('网页不可用，请重新打开扩展并检查该列表。'); });
   const data = frame?.result;
   if (!data || data.error) throw Error(data?.error || '无法读取此页面，请刷新后重试。');
   const snapshot = config.network ? await readSnapshot(tabId, frame.documentId, data.kind) : null;
   const result = selectList(data, videoLinks(data.hrefs || []), snapshot, owner);
   if (data.choose && !result.items.length) return data;
+  const thumbnails = new Map();
+  data.thumbnails?.forEach((image, i) => {
+    const url = videoLinks([data.hrefs[i]])[0]?.url;
+    if (url && !thumbnails.has(url)) thumbnails.set(url, image);
+  });
+  for (const item of result.items) {
+    const image = thumbnails.get(item.url);
+    if (image?.alt || item.title || config.format === 'cover' || config.format === 'title') {
+      item.title = videoTitle(item, image?.alt);
+    }
+    if (includeCover && image?.src) item.cover = image.src;
+  }
   return result;
 }
 
@@ -92,6 +106,7 @@ async function send(config, library, job) {
     await deliver(config, job);
     remember(library, job.kind, job.items);
     library.sent += job.items.length;
+    library.missingCovers = job.format === 'cover' ? job.items.filter(item => !item.imageKey).length : 0;
     library.pending = null;
     await local.set({ library });
     await badge(Object.keys(await pauses()).length ? '!' : '');
@@ -114,8 +129,9 @@ async function handle(msg) {
     return {
       owner: config?.owner,
       network: Boolean(config?.network),
-      destination: config?.url && (config.url.startsWith('https://open.feishu.cn/') ? '飞书' : 'Lark') + ' ····' + config.url.slice(-4),
+      destination: config?.url && (config.url.startsWith('https://open.larksuite.com/') ? 'Lark' : '飞书') + ' ····' + config.url.slice(-4),
       signed: Boolean(config?.secret),
+      format: config?.format || 'text', revision: config?.revision, missingCovers: library.missingCovers || 0,
       likes: library.likes.length, favorites: library.favorites.length, sent: library.sent,
       pending: library.pending, watch, paused: await pauses()
     };
@@ -123,6 +139,7 @@ async function handle(msg) {
   if (msg.action === 'clear') {
     await setWatches({});
     await setNetworkMode(config?.network && config.owner, null);
+    if (config?.format === 'cover') await chrome.permissions.remove(coverPermission).catch(() => {});
     await local.clear();
     await clearPause();
     return;
@@ -134,11 +151,19 @@ async function handle(msg) {
     if (changed && library.pending) throw Error('请先处理原群的待发送记录。');
     const secret = msg.removeSecret ? '' : msg.secret.trim() || (config?.url === url ? config?.secret : '') || '';
     const network = msg.network === true;
+    const format = msg.format ?? 'text';
+    if (!['text', 'title', 'cover'].includes(format)) throw Error('未知消息格式。');
+    if (format === 'cover') {
+      if (!url || url.startsWith('https://open.larksuite.com/')) throw Error('封面卡片需要已配置的飞书群机器人。');
+      await checkUploader();
+    }
     await setNetworkMode(config?.network && config.owner, network && owner);
     await setWatches({});
     await clearPause();
     if (library.pending) await badge('!');
-    await local.set({ config: { owner, url, secret, network }, library: changed ? empty() : library });
+    await local.set({ config: { owner, url, secret, network, format, revision: crypto.randomUUID() },
+      library: changed ? empty() : library });
+    if (config?.format === 'cover' && format !== 'cover') await chrome.permissions.remove(coverPermission).catch(() => {});
     return;
   }
   if (!config) throw Error('请先填写自己的 TikTok 用户名。');
@@ -168,7 +193,9 @@ async function handle(msg) {
     }
     if (task.refreshingAt !== msg.refreshingAt) return;
   }
-  const result = await scan(msg.tabId, config, msg.manualKind);
+  const format = config.format || 'text';
+  const result = await scan(msg.tabId, config, msg.manualKind, null,
+    format === 'cover' && (msg.action === 'send' || automatic));
   if (result.choose && msg.action === 'scan') return result;
   const { kind, items } = result;
   if (!kind || (msg.kind && msg.kind !== kind)) throw Error('已切换列表，请重新检查。');
@@ -180,6 +207,11 @@ async function handle(msg) {
   }
   if (!automatic && config.network && JSON.stringify(msg.previewUrls) !== JSON.stringify(items.map(item => item.url))) {
     throw Error('视频链接已变化，请重新检查。');
+  }
+  if (!automatic && msg.action === 'send' && format !== 'text' &&
+      (msg.format !== format || msg.revision !== config.revision ||
+       JSON.stringify(msg.contents) !== JSON.stringify(fresh.slice(-batchLimit).map(item => [item.url, item.title])))) {
+    throw Error('目标群、格式或视频内容已变化，请重新检查。');
   }
   if (msg.action === 'baseline') {
     remember(library, kind, items);
@@ -227,11 +259,26 @@ async function handle(msg) {
     await setWatches(watch);
   }
   // For a large gap, a manual send starts with the oldest batch to keep the remaining prefix discoverable.
-  const batchItems = fresh.slice(-batchLimit).map(({id, url}) => ({ id, url }));
-  await send(config, library, { batch: crypto.randomUUID(), kind, items: batchItems });
+  const batchItems = await prepareItems(fresh.slice(-batchLimit), format);
+  await send(config, library, { batch: crypto.randomUUID(), kind, format, items: batchItems });
+}
+
+async function checkRefresh(kind, sender) {
+  if (!['favorites', 'likes'].includes(kind) ||
+      sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.tab?.id) return false;
+  const task = (await watches())[kind];
+  if (!task?.refreshingAt || task.tabId !== sender.tab.id || Date.now() - task.refreshingAt > 45000) return false;
+  const { config } = await local.get('config');
+  if (!config || profileOwner(sender.url) !== config.owner) return false;
+  const tab = await profileTab(task.tabId, config.owner);
+  return tab.active === false && !tab.audible && !tab.discarded && !tab.pendingUrl;
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg?.action === 'checkRefresh') {
+    checkRefresh(msg.kind, sender).then(reply, () => reply(false));
+    return true;
+  }
   if (sender.url !== chrome.runtime.getURL('popup.html')) return false;
   serial(() => handle(msg)).then(data => reply({ data })).catch(err => reply({ error: err.message }));
   return true;

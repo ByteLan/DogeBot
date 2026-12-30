@@ -1,3 +1,5 @@
+import { videoCard } from './cards.mjs';
+
 export const names = { favorites: '收藏', likes: '点赞' };
 export const batchLimit = 10;
 export const refreshChoices = [0, 5, 10, 15];
@@ -40,16 +42,21 @@ export function compare(seen, items) {
 
 export function webhookURL(input) {
   const value = input.trim();
-  if (!/^https:\/\/open\.(feishu\.cn|larksuite\.com)\/open-apis\/bot\/v2\/hook\/[a-zA-Z0-9_-]{8,128}$/.test(value)) {
+  if (!/^https:\/\/open\.(feishu\.cn|larkoffice\.com|larksuite\.com)\/open-apis\/bot\/v2\/hook\/[a-zA-Z0-9_-]{8,128}$/.test(value)) {
     throw Error('请填写飞书或 Lark 的群自定义机器人 Webhook 地址。');
   }
   return value;
 }
 
-export async function payload(kind, items, secret, now = Date.now()) {
-  const text = kind === 'test' ? '拾集 · TikTok 推送测试\n群机器人已连接。这条测试消息不含个人信息或视频链接。'
-    : ['TikTok · 新增' + names[kind] + ' ' + items.length + ' 条', ...items.map(item => item.url)].join('\n');
-  const body = { msg_type: 'text', content: { text } };
+export async function payload(kind, items, secret, now = Date.now(), format = 'text') {
+  let body;
+  if (kind !== 'test' && (format === 'title' || format === 'cover')) {
+    body = { msg_type: 'interactive', card: videoCard(names[kind], items) };
+  } else {
+    const text = kind === 'test' ? '拾集 · TikTok 推送测试\n群机器人已连接。这条测试消息不含个人信息或视频链接。'
+      : ['TikTok · 新增' + names[kind] + ' ' + items.length + ' 条', ...items.map(item => item.url)].join('\n');
+    body = { msg_type: 'text', content: { text } };
+  }
   if (secret) {
     body.timestamp = String(Math.floor(now / 1000));
     const bytes = new TextEncoder().encode(body.timestamp + '\n' + secret);
@@ -62,7 +69,7 @@ export async function payload(kind, items, secret, now = Date.now()) {
 
 export async function deliver(config, job, request = fetch) {
   const endpoint = webhookURL(config.url);
-  const body = await payload(job.kind, job.items, config.secret);
+  const body = await payload(job.kind, job.items, config.secret, Date.now(), job.format);
   let response;
   try {
     response = await request(endpoint, {
@@ -76,5 +83,6 @@ export async function deliver(config, job, request = fetch) {
   if (!response.ok) throw Error('群机器人返回 HTTP ' + response.status + '，请检查网络或配置。');
   const result = await response.json().catch(() => null);
   const code = result?.code ?? result?.StatusCode;
+  if (code === 11221) throw Error('群机器人没有权限使用本条封面，请检查飞书应用的图片上传身份。');
   if (code !== 0) throw Error('机器人未确认成功，返回码 ' + (Number.isInteger(code) ? code : '未知') + '。请检查签名、关键词和频率限制。');
 }

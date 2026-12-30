@@ -15,7 +15,8 @@ test('弹窗授权、接口预览、刷新后恢复列表、网页回退、重�
     popup.on('pageerror', e => errors.push(e.message));
     popup.setDefaultTimeout(4000);
     const list = text => '<main>' + text + '</main>';
-    const link = i => '<a href="/@user' + i + '/video/734567890123456789' + i + '?tracking=drop">Video ' + i + '</a>';
+    const videoPath = i => '/@user' + i + '/video/734567890123456789' + i + '?tracking=drop';
+    const link = i => '<a href="' + videoPath(i) + '">Video ' + i + '</a>';
     const favorites = html => list('<section data-e2e="user-favorite-item-list">' + html + '</section>');
     const root = path.resolve(import.meta.dirname, '..', 'extension');
     let responseIds = [2, 1];
@@ -38,7 +39,7 @@ test('弹窗授权、接口预览、刷新后恢复列表、网页回退、重�
           return route.fulfill({ contentType: 'text/html', body: template.replace('<script type="module" src="popup.js"></script>',
             '<script type="module">await import("./worker.js"); await import("./popup.js");</script>') });
         }
-        if (['popup.css', 'popup.js', 'worker.js', 'core.mjs', 'read-list.mjs', 'network.mjs'].includes(name)) {
+        if (['popup.css', 'popup.js', 'worker.js', 'core.mjs', 'cards.mjs', 'covers.mjs', 'read-list.mjs', 'network.mjs'].includes(name)) {
           return route.fulfill({ path: path.join(root, name), contentType: name === 'popup.css' ? 'text/css' : 'text/javascript' });
         }
       }
@@ -50,6 +51,18 @@ test('弹窗授权、接口预览、刷新后恢复列表、网页回退、重�
     const scan = args => profile.evaluate('(' + readList.toString() + ')(...' + JSON.stringify(args) + ')');
     assert.equal((await scan(['demo', null])).kind, 'favorites');
     assert.ok((await scan(['someone_else', null])).error);
+    // The current profile has no <main> and the video grid is not a tabpanel.
+    const savedGrid = '<div data-e2e="favorites-item-list">' + link(2) + link(1) + '</div>';
+    await profile.setContent('<div data-e2e="user-page">' +
+      '<div role="tab" aria-selected="true" data-e2e="favorites-tab">收藏</div>' +
+      savedGrid + link(4) + '</div>');
+    const saved = await scan(['demo', null]);
+    assert.equal(saved.automatic, true);
+    assert.equal(saved.kind, 'favorites');
+    assert.deepEqual(saved.hrefs, [2, 1].map(i => 'https://www.tiktok.com' + videoPath(i)));
+    assert.ok((await scan(['demo', 'likes'])).error);
+    await profile.setContent('<div role="tab" aria-selected="true">已赞</div>' + savedGrid);
+    assert.ok((await scan(['demo', null])).error);
     await profile.setContent(list('<div data-e2e="user-liked-item-list">' + link(3) +
       '<div hidden>' + link(2) + '</div></div><aside>' + link(4) + '</aside>'));
     const liked = await scan(['demo', null]);
@@ -202,7 +215,11 @@ test('弹窗授权、接口预览、刷新后恢复列表、网页回退、重�
       '<button role="tab" data-e2e="favorites-tab" aria-selected="false">Favorites</button>' +
       '<div role="tabpanel">' + link(9) + link(1) + '</div>'));
     await profile.evaluate(html => {
-      Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' });
+      // The document is visible even though Chrome reports that its tab is inactive.
+      window.chrome ||= {};
+      window.chrome.runtime = {
+        sendMessage: async msg => msg.action === 'checkRefresh' && msg.kind === 'favorites'
+      };
       const tabs = document.querySelectorAll('[role="tab"]');
       window.clicked = 0;
       tabs[1].addEventListener('click', () => {
@@ -253,5 +270,67 @@ test('弹窗授权、接口预览、刷新后恢复列表、网页回退、重�
     await wait('本地数据已清除');
     assert.deepEqual(await popup.evaluate(() => window.scripts), []);
     assert.equal(await profile.evaluate(() => Boolean(window[Symbol.for('dogebot.tiktok.lists.v1')])), false);
+
+    // Exercise the real DOM -> JPEG -> signed card path with a local image and a fake native host.
+    const cdn = 'https://p16-common-sign.tiktokcdn.com/demo.avif?temporary=do-not-store';
+    const hook = 'https://open.larkoffice.com/open-apis/bot/v2/hook/LOCAL-TEST-ONLY';
+    await popup.evaluate(({ cdn, hook }) => {
+      window.uploads = [];
+      window.mockMessages = [];
+      window.fetch = async (url, opts) => {
+        if (url === cdn) {
+          const image = new OffscreenCanvas(8, 8);
+          image.getContext('2d').fillRect(0, 0, 8, 8);
+          return new Response(await image.convertToBlob());
+        }
+        if (url !== hook) throw Error('Unexpected destination');
+        window.mockMessages.push(JSON.parse(opts.body));
+        return Response.json({ code: window.testCode });
+      };
+      chrome.runtime.sendNativeMessage = async (host, msg) => {
+        if (host !== 'com.dogebot.tiktok_cover') throw Error('Unexpected host');
+        if (msg.type === 'ping') return { ready: true };
+        window.uploads.push({ keys: Object.keys(msg).sort(), jpeg: msg.image.startsWith('/9j/') });
+        return { imageKey: 'img_mock_cover' };
+      };
+    }, { cdn, hook });
+    await popup.fill('#owner', 'demo');
+    await popup.fill('#url', hook);
+    await popup.fill('#secret', 'mock-signing-secret');
+    await popup.selectOption('#format', 'cover');
+    await popup.click('button[type=submit]');
+    await wait('已保存');
+    const thumbnail = i => '<a href="' + videoPath(i) + '"><img src="' + cdn +
+      '" alt="猫友 使用 某人 的 原声 创作的 午后小猫 #猫">Video</a>';
+    await profile.setContent(favorites(thumbnail(1)));
+    await click('scan');
+    await wait('首次记录 1 条');
+    await click('baseline');
+    await click('watch');
+    await wait('自动推送已开启');
+    assert.deepEqual(await popup.evaluate(() => window.uploads), []);
+    await profile.setContent(favorites(thumbnail(2) + thumbnail(1)));
+    await popup.evaluate(async () => {
+      window.testCode = 19021;
+      await window.alarm({name:'check-visible-lists'});
+    });
+    const pending = await popup.evaluate(async () => (await chrome.storage.local.get('library')).library.pending);
+    assert.ok(pending, JSON.stringify(await popup.evaluate(() => chrome.storage.session.get(['paused', 'watch']))));
+    assert.equal(pending.items[0].title, '午后小猫');
+    assert.equal(pending.items[0].imageKey, 'img_mock_cover');
+    assert.doesNotMatch(JSON.stringify(pending), /temporary|tracking|data:image|mock-signing-secret/);
+    await popup.evaluate(() => window.testCode = 0);
+    await click('stop');
+    await wait('1 条待确认');
+    await click('retry');
+    await wait('群机器人已确认接收');
+    assert.deepEqual(await popup.evaluate(() => window.uploads), [{ keys: ['image', 'type'], jpeg: true }]);
+    const cards = await popup.evaluate(() => window.mockMessages);
+    assert.equal(cards.length, 2);
+    assert.ok(cards[0].sign);
+    assert.deepEqual(cards[0].card, cards[1].card);
+    assert.equal(cards[0].card.card_link.url, 'https://www.tiktok.com' + videoPath(2).split('?')[0]);
+    assert.equal(cards[0].card.body.elements[0].img_key, 'img_mock_cover');
+    assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 }, 25000);

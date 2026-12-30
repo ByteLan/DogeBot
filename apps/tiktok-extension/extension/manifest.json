@@ -12,6 +12,11 @@
   },
   "background": { "service_worker": "worker.js", "type": "module" },
   "permissions": ["activeTab", "scripting", "storage", "alarms"],
-  "optional_host_permissions": ["https://www.tiktok.com/*"],
-  "host_permissions": ["https://open.feishu.cn/*", "https://open.larksuite.com/*"]
+  "optional_permissions": ["nativeMessaging"],
+  "optional_host_permissions": [
+    "https://www.tiktok.com/*",
+    "https://p16-common-sign.tiktokcdn.com/*",
+    "https://p19-common-sign.tiktokcdn.com/*"
+  ],
+  "host_permissions": ["https://open.feishu.cn/*", "https://open.larkoffice.com/*", "https://open.larksuite.com/*"]
 }

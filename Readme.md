@@ -33,7 +33,7 @@ DogeBot/
 
 ## 快速开始
 
-仅使用 TikTok 同步时，在浏览器的扩展管理页加载已解压的 `apps/tiktok-extension/extension` 即可。无需启动以下服务端和桌面客户端。
+仅使用 TikTok 同步时，在 Chrome 的 `chrome://extensions/` 开启并保持开发者模式，点击「加载已解压的扩展程序」，选择 `apps/tiktok-extension/extension`。登录 TikTok，打开个人主页的收藏或已赞，在「拾集」中配置目标群并静默记录。视频链接和标题卡片无需构建或启动其他服务。带图卡片另需安装 [macOS 封面助手](apps/tiktok-extension/README.md#在-macos-上启用封面卡片)。
 
 安装、构建和运行服务端使用 Node.js `24` 及以上版本。虽然当前 `package.json` 的 engines 仍允许部分 `22.x` / `23.x`，贴纸生成依赖要求 Node.js `>=24.0.0`。
 

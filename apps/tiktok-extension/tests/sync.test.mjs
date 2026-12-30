@@ -2,13 +2,15 @@ import { area } from './mock-storage.mjs';
 import { test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { compare, deliver, payload, profileOwner, videoLinks, webhookURL } from '../extension/core.mjs';
 
 const id = '7345678901234567890';
 const link = 'https://www.tiktok.com/@creator/video/' + id;
 const first = videoLinks([link]);
 const hooks = ['https://open.feishu.cn/open-apis/bot/v2/hook/FAKE-FOR-TEST',
-  'https://open.larksuite.com/open-apis/bot/v2/hook/FAKE-FOR-TEST'];
+  'https://open.larksuite.com/open-apis/bot/v2/hook/FAKE-FOR-TEST',
+  'https://open.larkoffice.com/open-apis/bot/v2/hook/FAKE-FOR-TEST'];
 
 test('只保留 TikTok 视频直链，字符串 ID 去重，去掉查询参数和片段', () => {
   const items = videoLinks([link, link + '/?tracking=99#ref', link.replace('www.tiktok.com', 'tiktok.example'),
@@ -35,10 +37,14 @@ test('超过 10 项新增时不自动批量推送', () => {
   assert.equal(compare([id], [...fresh, ...first]).status, 'many');
 });
 test('仅允许官方的飞书、Lark 群 Webhook 路径', () => {
-  for (const url of hooks) assert.equal(webhookURL(url), url);
-  for (const url of [hooks[0].replace('https:', 'http:'), hooks[0] + '?forward=1',
-    hooks[1].replace('com/', 'com.example/'), hooks[0].replace('hook/', 'hook/../')]) {
-    assert.throws(() => webhookURL(url));
+  const manifest = JSON.parse(readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
+  for (const url of hooks) {
+    assert.equal(webhookURL(url), url);
+    assert.ok(manifest.host_permissions.includes(new URL(url).origin + '/*'));
+    for (const bad of [url.replace('https:', 'http:'), url + '?forward=1',
+      url.replace('/open-apis/', '.example/open-apis/'), url.replace('hook/', 'hook/../')]) {
+      assert.throws(() => webhookURL(bad));
+    }
   }
 });
 test('签名与 Node 标准 HMAC 实现一致，未配置签名时仅有文本', async () => {
@@ -96,6 +102,11 @@ test('模拟扩展后台，检查重试、并发去重、取消和更换接收�
     return { kind, preview: items.map(x => x.id), count: fresh.length };
   };
   const setup = url => run('setup', { owner: '@demo', url, secret: '' });
+  await run('setup', { owner: '@demo', url: hooks[2], secret: 'mock-secret' });
+  const configured = await run('state');
+  assert.equal(configured.destination, '飞书 ····TEST');
+  assert.equal(configured.signed, true);
+  assert.equal(sent.length, 0);
   await setup(hooks[0]);
   await run('baseline', await view());
   assert.equal(sent.length, 0);

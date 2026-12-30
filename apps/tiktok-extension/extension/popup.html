@@ -15,6 +15,7 @@
   <div id="notice" role="status" hidden></div>
   <section id="home" hidden>
     <div class="line"><strong id="user"></strong><span class="sub" id="target"></span></div>
+    <div class="sub" id="delivery"></div>
     <div class="stats">
       <div><b id="favorites"></b>收藏已记录</div>
       <div><b id="likes"></b>点赞已记录</div>
@@ -70,6 +71,13 @@
     <label for="secret">签名密钥 <span class="sub">选填</span></label>
     <input id="secret" type="password" autocomplete="off" placeholder="机器人开启签名校验时填写">
     <label id="removeWrap" hidden><input type="checkbox" id="removeSecret"> 清除原签名密钥</label>
+    <label for="format">群消息格式</label>
+    <select id="format">
+      <option value="text">视频链接</option>
+      <option value="title">标题卡片</option>
+      <option value="cover">封面卡片</option>
+    </select>
+    <div class="sub" id="formatHint" hidden>仅推送时读取缩略图，由本机助手上传到飞书。封面缺失时发标题卡片。保存不启动自动推送。</div>
     <p>配置保存在本机，密钥未额外加密。更换账号或群地址会重置记录。保存后需重新开启自动推送。</p>
     <button class="primary" type="submit">保存设置</button>
     <button type="button" class="quiet danger" id="clear" hidden>清除本地数据</button>
