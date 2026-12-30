@@ -10,6 +10,7 @@
 | [feishu-bots](feishu-bots/README.md) | 机器人绑定、扫码创建、连接与管理员 | server `feishu/`；desktop 机器人页 |
 | [chat](chat/README.md) | 群聊、历史、话题、发送、撤回 | server `feishu/chat/`；desktop `feishu/chat/` |
 | [douyin](douyin/README.md) | 收藏监听、内容库、分发、有效性检测 | desktop `main/douyin/`；server `douyin*` |
+| [tiktok](tiktok/README.md) | 个人收藏和点赞、接口监听、飞书或 Lark 群推送 | `apps/tiktok-extension/extension/` |
 | [bot-interactions](bot-interactions/README.md) | 飞书命令、个人 @ 名单与确认复制、会话配置、定时任务、被动互动 | server `feishu/commands/`、`passive/`、`cards/` |
 | [stickers](stickers/README.md) | 字节范与勇攀高峰贴纸、交互卡片、HDR | server `styleStickers.ts`、`cards/style-sticker-card.ts` |
 | [desktop](desktop/README.md) | 工作区、窗口、托盘、设备设置 | desktop `main/`、`renderer/App.tsx` |
@@ -19,6 +20,7 @@
 ## 产品边界
 
 - desktop 是操作入口；server 承担账号、业务持久化、飞书凭证和机器人长连接。两者是独立 pnpm 应用，当前没有 CLI 应用。
+- TikTok 扩展由浏览器独立运行。账号配置、去重记录和待确认批次留在本机，直接通过群自定义机器人发送链接。
 - 群聊始终以所选机器人身份交互。聊天历史由飞书保存，server 主动代理查询并转发实时事件，desktop 仅使用有界内存缓存。
 - 抖音收藏、订阅、机器人命令配置是持久化业务数据；不能将聊天历史不落盘的约束扩大为整个产品不保存数据。
 - 桌面收取策略只控制 desktop 的聊天读取与 SSE；server 机器人命令、定时任务和通知继续独立运行。

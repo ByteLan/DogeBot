@@ -1,0 +1,14 @@
+{
+  "name": "@dogebot/tiktok-extension",
+  "private": true,
+  "version": "0.3.0",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "test:browser": "vitest run tests/browser.test.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1",
+    "vitest": "5.0.5"
+  }
+}

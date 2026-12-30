@@ -1,6 +1,6 @@
 # DogeBot
 
-DogeBot 仓库当前包含一个 Node.js 服务端和一个 Electron 桌面客户端。两者按独立项目管理，各自有自己的 `package.json`、`pnpm-lock.yaml` 和 `node_modules`；服务端负责用户登录、SQLite 数据持久化、飞书机器人绑定，以及为每个已绑定机器人维护独立的飞书长连接；桌面客户端提供机器人管理、群聊、抖音监控和设备设置工作区。
+DogeBot 包含 Node.js 服务端、Electron 桌面客户端和可独立使用的 TikTok 浏览器扩展。服务端负责用户登录、SQLite 数据持久化、飞书机器人绑定，以及为每个已绑定机器人维护独立的飞书长连接。桌面客户端提供机器人管理、群聊、抖音监控和设备设置工作区。浏览器扩展将个人 TikTok 收藏和点赞中的新增视频链接发送到指定飞书或 Lark 群。
 
 服务端安装、构建和运行需要 Node.js `24` 及以上版本，与当前 `@syru/byted-sticker-generator` 的运行要求保持一致。
 
@@ -10,6 +10,7 @@ DogeBot 仓库当前包含一个 Node.js 服务端和一个 Electron 桌面客�
 - [开发协作规范](AGENTS.md)：组件、构建、文档维护和验证约定；普通文件 `CLAUDE.md` 通过 `@AGENTS.md` 导入，供 Windows、Linux 和 macOS 共用。
 - [方案与调研](docs/)：按日期保存设计取舍与实施记录。
 - [server 文档](apps/server/README.md) / [desktop 文档](apps/desktop/README.md)：安装、部署、接口和打包。
+- [TikTok 扩展使用说明](apps/tiktok-extension/README.md)介绍浏览器安装、列表监听、群推送和独立回归测试。
 
 ## 项目结构
 
@@ -17,7 +18,8 @@ DogeBot 仓库当前包含一个 Node.js 服务端和一个 Electron 桌面客�
 DogeBot/
 ├── apps/
 │   ├── server/    # Node.js 服务端，独立 pnpm 项目
-│   └── desktop/   # Electron 桌面客户端，独立 pnpm 项目
+│   ├── desktop/   # Electron 桌面客户端，独立 pnpm 项目
+│   └── tiktok-extension/  # Chrome / Edge 浏览器扩展
 ├── common/        # 保留的 Rush 配置
 ├── package.json
 └── rush.json
@@ -27,8 +29,11 @@ DogeBot/
 
 - `apps/server`：服务端应用，提供 REST API、SQLite 存储、多用户登录、飞书 bot 手动绑定、扫码创建绑定、飞书 WebSocket 长连接、机器人命令处理。
 - `apps/desktop`：桌面客户端，提供服务端 URL、用户名、密码登录入口，并支持手动绑定、扫码创建绑定、探测、删除当前用户绑定的飞书 bot。
+- `apps/tiktok-extension` 在浏览器本地记录已见视频，支持手动预览、后台检查和自定义机器人推送。
 
 ## 快速开始
+
+仅使用 TikTok 同步时，在浏览器的扩展管理页加载已解压的 `apps/tiktok-extension/extension` 即可。无需启动以下服务端和桌面客户端。
 
 安装、构建和运行服务端使用 Node.js `24` 及以上版本。虽然当前 `package.json` 的 engines 仍允许部分 `22.x` / `23.x`，贴纸生成依赖要求 Node.js `>=24.0.0`。
 
@@ -49,7 +54,7 @@ pnpm install
 pnpm dev
 ```
 
-注意：日常不要在根目录执行 `pnpm install`。`apps/server` 和 `apps/desktop` 是两个独立 pnpm 项目，分别在各自目录安装依赖和运行脚本。
+各应用独立维护依赖，请在对应应用目录内安装依赖和运行脚本。日常不要在根目录执行 `pnpm install`。浏览器扩展的开发依赖只用于测试，需在 `apps/tiktok-extension` 中单独运行 `pnpm test`。
 
 回归测试统一使用 Vitest。安装好两个应用的开发依赖后，在仓库根目录运行 `pnpm test` 可依次完成 server 与 desktop 的测试及相关类型检查；也可在各应用目录单独运行 `pnpm test`。聊天 API 使用临时数据库和模拟飞书，桌面交互使用模拟 DOM，不访问真实飞书租户。修复范围见[聊天审查修复记录](docs/2026-10-17/chat-review-fixes-and-vitest.md)。
 
