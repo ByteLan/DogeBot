@@ -1,6 +1,6 @@
 // Executed in the isolated world of the user-selected profile. Keep self-contained.
 // A restore is only requested for a background tab that this extension just reloaded.
-export async function readList(expectedOwner, manualKind, restoreKind = null, includeCover = false) {
+export async function readList(expectedOwner, manualKind, restoreKind = null, includeCover = false, includePhotos = false, historyLimit = 0) {
   const groups = {
     favorites: '[data-e2e="favorites-item-list"],[data-e2e="user-favorite-item-list"],[data-e2e="user-favorites-item-list"],' +
       '[data-e2e="user-collect-item-list"],[data-e2e="user-collection-item-list"]',
@@ -55,9 +55,14 @@ export async function readList(expectedOwner, manualKind, restoreKind = null, in
     if (!root) return { choose: true, kind };
     if (root.scrollTop > 100) return { error: '请先回到列表顶部。' };
     if (root.closest('[aria-busy="true"]')) return { error: '列表还在加载，请稍后再试。' };
-    const links = [...root.querySelectorAll('a[href*="/video/"]')]
-      .filter(a => visible(a) && !a.closest('aside,nav,footer,[role="dialog"]'))
-      .slice(0, 150);
+    const selector = includePhotos ? 'a[href*="/video/"], a[href*="/photo/"]' : 'a[href*="/video/"]';
+    const candidates = [...root.querySelectorAll(selector)]
+      .filter(a => visible(a) && !a.closest('aside,nav,footer,[role="dialog"]'));
+    const links = candidates.slice(0, 150);
+    // Older rows are only for local deduplication. Never collect their image or caption.
+    const olderHrefs = historyLimit > links.length
+      ? candidates.slice(links.length, historyLimit).map(a => a.href.split(/[?#]/, 1)[0]).filter(href => href.length <= 128)
+      : [];
     const thumbnails = links.map(a => {
       const img = a.querySelector('img');
       return {
@@ -65,7 +70,7 @@ export async function readList(expectedOwner, manualKind, restoreKind = null, in
         src: includeCover ? (img?.currentSrc || img?.src || '').slice(0, 4096) : undefined
       };
     });
-    return { kind, hrefs: links.map(a => a.href), thumbnails, automatic: Boolean(detected && panel) };
+    return { kind, hrefs: links.map(a => a.href), thumbnails, olderHrefs, automatic: Boolean(detected && panel) };
   }
 
   if (!restoreKind) {

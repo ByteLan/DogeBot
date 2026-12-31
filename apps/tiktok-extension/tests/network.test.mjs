@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { expect, test, vi } from 'vitest';
 import { readSnapshot, selectList, setNetworkMode, tiktokPermission } from '../extension/network.mjs';
+import { checkSessionList } from '../extension/session-check.mjs';
 
 const hook = readFileSync(new URL('../extension/list-hook.js', import.meta.url), 'utf8');
 const slot = Symbol.for('dogebot.tiktok.lists.v1');
@@ -22,6 +23,30 @@ function response(json, path = saved, status = 200) {
   return result;
 }
 
+test('手动验证只向当前列表的同源首页发送一次全新请求，既不依赖 DOM 也不复制凭据', async t => {
+  t.onTestFinished(() => vi.unstubAllGlobals());
+  const entries = [saved + '&count=16&secUid=demo-id&signature=private&device_id=123&msToken=random',
+    '/api/collect/item_list/?cursor=16', '/api/collect/item_list/?collectionId=2',
+    'https://example.org' + saved, '/api/favorite/item_list/?cursor=0']
+    .map(path => ({ name: new URL(path, page).href, initiatorType: 'fetch' }));
+  const send = vi.fn(async () => response(body()));
+  vi.stubGlobal('location', new URL(page));
+  vi.stubGlobal('performance', { getEntriesByType: () => entries });
+  vi.stubGlobal('fetch', send);
+  expect((await checkSessionList('someone', 'favorites')).error).toMatch(/不匹配/);
+  expect(send).not.toHaveBeenCalled();
+  expect(await checkSessionList('demo', 'favorites')).toEqual({ kind: 'favorites', ids: [id] });
+  expect(send).toHaveBeenCalledExactlyOnceWith('https://www.tiktok.com/api/collect/item_list/?secUid=demo-id&count=16&cursor=0',
+    expect.objectContaining({ credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store' }));
+  send.mockResolvedValueOnce(new Response(''));
+  expect((await checkSessionList('demo', 'likes')).error).toBeTruthy();
+  send.mockResolvedValueOnce(Response.json({ ...body(), statusCode: 12 }));
+  expect((await checkSessionList('demo', 'likes')).error).toBeTruthy();
+  entries.push({ ...entries[0], name: entries[0].name.replace('demo-id', 'other-id') });
+  expect((await checkSessionList('demo', 'favorites')).error).toMatch(/多个/);
+  expect(send).toHaveBeenCalledTimes(3);
+});
+
 function fixture(fetch, href = page) {
   const location = new URL(href);
   const window = { fetch };
@@ -34,6 +59,81 @@ function fixture(fetch, href = page) {
   });
   return { window, location, bridge: window[slot], timers, XMLHttpRequest, open };
 }
+
+test('独立页面先观察一次列表加载，再由第二次点击发起只读验证，不修改网页缓存', async t => {
+  vi.useFakeTimers();
+  t.onTestFinished(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+  let update;
+  const disconnect = vi.fn();
+  vi.stubGlobal('location', new URL(page));
+  vi.stubGlobal('PerformanceObserver', class {
+    constructor(cb) { update = cb; }
+    observe({ type }) { expect(type).toBe('resource'); }
+    disconnect = disconnect;
+  });
+  const send = vi.fn(async () => response(body()));
+  vi.stubGlobal('fetch', send);
+  expect((await checkSessionList('demo', null)).prompt).toBeTruthy();
+  const entry = { name: new URL('/api/favorite/item_list/?cursor=0', page).href, initiatorType: 'xmlhttprequest' };
+  update({ getEntries: () => [{ ...entry, name: new URL('/api/post/item_list/', page).href }, entry] });
+  expect(disconnect).toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(await checkSessionList('demo', null)).toEqual({ kind: 'likes', ids: [id] });
+  expect(send).toHaveBeenCalledOnce();
+  expect((await checkSessionList('demo', null)).prompt).toBeTruthy();
+  update({ getEntries: () => [entry] });
+  vi.advanceTimersByTime(120000);
+  expect((await checkSessionList('demo', null)).prompt).toBeTruthy();
+  vi.advanceTimersByTime(120000);
+  expect(send).toHaveBeenCalledOnce();
+});
+
+test('两个已绑定的接口只用同源参数轮询，不读取 DOM、缓存记录、签名和设备标识', async t => {
+  vi.useFakeTimers();
+  t.onTestFinished(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+  let update;
+  vi.stubGlobal('location', new URL(page));
+  vi.stubGlobal('PerformanceObserver', class {
+    constructor(cb) { update = cb; }
+    observe() {}
+    disconnect() {}
+  });
+  const send = vi.fn(async () => Response.json({ statusCode: 0, itemList: [
+    { ...body().itemList[0], video: { cover: 'https://p16-common-sign.tiktokcdn.com/video.jpg' } },
+    { id: id + '2', author: { uniqueId: 'example' }, imagePost: { images: [{ imageURL: { urlList: ['photo'] } }] } }
+  ] }));
+  vi.stubGlobal('fetch', send);
+  const entry = (path, user = 'acct') => ({
+    name: new URL(path + '?secUid=' + user + '&cursor=0&msToken=redacted&device_id=redacted&count=16', page).href,
+    initiatorType: 'fetch'
+  });
+  const likes = '/api/favorite/item_list/';
+  const favorites = '/api/user/collect/item_list/';
+  await checkSessionList('demo', null, 'prepare');
+  update({ getEntries: () => [entry(likes), entry(favorites, 'other')] });
+  expect((await checkSessionList('demo', null, 'collect')).error).toMatch(/不一致/);
+  await checkSessionList('demo', null, 'prepare');
+  update({ getEntries: () => [entry(likes), entry('/api/post/item_list/')] });
+  expect((await checkSessionList('demo', null, 'collect')).error).toMatch(/收藏/);
+  update({ getEntries: () => [entry(favorites)] });
+  const { requests } = await checkSessionList('demo', null, 'collect');
+  expect(JSON.stringify(requests)).not.toMatch(/redacted|device_id|msToken/);
+  expect(send).not.toHaveBeenCalled();
+  for (const bad of [requests.likes, requests.favorites + '&extra=1', requests.favorites.replace('tiktok.com', 'example.org')]) {
+    expect((await checkSessionList('demo', 'favorites', 'poll', bad)).error).toBeTruthy();
+  }
+  expect(send).not.toHaveBeenCalled();
+  for (const kind of ['favorites', 'likes']) {
+    const { rows } = await checkSessionList('demo', kind, 'poll', requests[kind]);
+    expect(rows[0]).toMatchObject({ id, author: 'author', photo: false, cover: 'https://p16-common-sign.tiktokcdn.com/video.jpg' });
+    expect(rows[1]).toMatchObject({ id: id + '2', author: 'example', photo: true, cover: 'photo' });
+    expect(JSON.stringify(rows)).not.toContain('private');
+  }
+  expect(send).toHaveBeenCalledTimes(2);
+  location.pathname = '/@someone';
+  expect((await checkSessionList('demo', 'likes', 'poll', requests.likes)).error).toMatch(/不匹配/);
+  expect(send).toHaveBeenCalledTimes(2);
+});
 
 test('读取副本，保留原始 Promise 和页面响应，只把视频摘要存入临时缓存', async () => {
   const items = body();

@@ -4,6 +4,10 @@ import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const id = process.argv[2];
+const [, , , appId, appName] = process.argv;
+if (appId !== undefined && (!/^cli_[a-zA-Z0-9]{5,60}$/.test(appId) || !appName?.trim() || appName.length > 60)) {
+  throw Error('请在扩展 ID 后提供飞书应用 ID 和名称。');
+}
 if (process.platform !== 'darwin' || !/^[a-p]{32}$/.test(id)) {
   throw Error('请在 macOS 上提供 Chrome 扩展详情页显示的 32 位拾集 ID。');
 }
@@ -33,9 +37,15 @@ function put(file, contents, mode = 0o600) {
 }
 mkdirSync(root, { recursive: true, mode: 0o700 });
 mkdirSync(hosts, { recursive: true, mode: 0o700 });
-put(join(root, 'settings.json'), JSON.stringify({ cli, origin }));
+if (appId) {
+  for (const file of ['native/application.mjs', 'application/joined-groups.mjs', 'extension/core.mjs', 'extension/cards.mjs']) {
+    mkdirSync(dirname(join(root, file)), { recursive: true, mode: 0o700 });
+    put(join(root, file), readFileSync(new URL('../' + file, import.meta.url)));
+  }
+}
+put(join(root, 'settings.json'), JSON.stringify({ cli, origin, appId, appName }));
 put(path, '#!' + node + '\n' + readFileSync(new URL('host.mjs', import.meta.url), 'utf8'), 0o700);
 put(manifest, JSON.stringify({
-  name, description: '拾集 · 飞书消息封面上传', path, type: 'stdio', allowed_origins: [origin]
+  name, description: '拾集 · 飞书封面与应用机器人', path, type: 'stdio', allowed_origins: [origin]
 }, null, 2));
-console.log('已安装拾集封面上传助手，仅允许 ' + origin);
+console.log('已安装拾集助手，仅允许 ' + origin + (appId ? '，应用 ' + appId : '，仅封面上传'));

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>拾集 · 单次分享</title>
+  <link rel="stylesheet" href="popup.css">
+  <link rel="stylesheet" href="connect.css">
+</head>
+<body>
+  <header><img src="icons/48.png" width="34" height="34" alt=""><h1>单次分享</h1>
+    <button id="preview" class="quiet">重新预览</button></header>
+  <div id="notice" role="status">正在核对作品和群列表…</div>
+  <section hidden id="card">
+    <h2 id="heading"></h2>
+    <p id="summary"></p>
+    <label for="recipient">仅发送到这个群</label>
+    <select id="recipient"></select>
+    <p id="chatId" class="sub"></p>
+    <ol id="titles"></ol>
+    <p>群内所有人都能看到分享内容。请核对群名和 ID，每次点击只发一条消息。</p>
+    <button class="primary" id="send"></button>
+  </section>
+  <footer>仅读取所选列表中已加载的作品。请先滚动到列表末尾再回到顶部，核对总数。不会发送另一列表或启动自动推送。</footer>
+  <script type="module" src="share.js"></script>
+</body>
+</html>

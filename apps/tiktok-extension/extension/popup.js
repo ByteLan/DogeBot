@@ -1,4 +1,4 @@
-import { batchLimit, names, username, webhookURL } from './core.mjs';
+import { batchLimit, names, profileOwner, singleVideoLink, username, webhookURL } from './core.mjs';
 import { tiktokPermission } from './network.mjs';
 import { coverPermission } from './covers.mjs';
 
@@ -22,6 +22,7 @@ el('refresh').addEventListener('change', updateRefreshHint);
 
 function taskLabel(kind, task) {
   const time = new Date(task.checked).toLocaleTimeString('zh-CN', { hour12: false });
+  if (task.source === 'API') return names[kind] + ' · 接口 ' + task.count + ' 条 · ' + (task.warning || time);
   const mode = task.refreshMinutes ? task.refreshMinutes + ' 分钟刷新' : '只检查';
   const info = task.refreshingAt ? '正在刷新网页' : task.deferred ? '等待空闲后台页' : '上次检查 ' + time;
   return names[kind] + ' · ' + (task.source || 'DOM') + ' · ' + mode + ' · ' + info;
@@ -45,6 +46,11 @@ function displaySettings(open) {
   show('clear', Boolean(state.owner));
   el('owner').value = state.owner || '';
   el('network').checked = state.network;
+  show('connect', !!state.owner);
+  show('appHint', !!state.app);
+  text('appHint', state.app ? state.destination + '。单条视频发原生链接，其他作品按下方卡片格式发送。已停用原单群通道。' : '');
+  show('webhookFields', !state.app);
+  el('format').options[0].disabled = !!state.app;
   el('format').value = state.format;
   updateFormat();
   el('url').value = el('secret').value = '';
@@ -59,7 +65,7 @@ function review(title, explanation, items) {
   show('review');
   show('source', false);
   show('back');
-  for (const id of ['send', 'watchOptions', 'baseline', 'retry', 'discard']) show(id, false);
+  for (const id of ['send', 'watchOptions', 'baseline', 'retry', 'discard', 'share']) show(id, false);
   text('summary', title);
   text('explain', explanation);
   el('links').replaceChildren(...items.map(item => {
@@ -85,17 +91,36 @@ async function load(message = '') {
   if (!state.owner) return;
   text('user', '@' + state.owner);
   text('target', state.destination || '仅本地预览');
-  text('delivery', (formats[state.format] || formats.text) +
+  text('delivery', (state.app ? '单视频发链接 · 其他发' : '') + (formats[state.format] || formats.text) +
     (Object.keys(state.watch).length ? ' · 自动推送已开启' : ' · 自动推送已关闭') +
     (state.format === 'cover' && state.missingCovers ? ' · 上批有 ' + state.missingCovers + ' 条无封面' : ''));
   for (const key of ['favorites', 'likes', 'sent']) text(key, state[key]);
   const tasks = Object.entries(state.watch).map(([kind, watch]) => taskLabel(kind, watch));
-  const pauses = Object.entries(state.paused).map(([kind, reason]) => names[kind] + '已暂停。' + reason);
+  const pauses = state.paused.likes && state.paused.favorites === state.paused.likes
+    ? ['收藏和点赞已暂停。' + state.paused.likes]
+    : Object.entries(state.paused).map(([kind, reason]) => names[kind] + '已暂停。' + reason);
   show('paused', pauses.length > 0);
   text('paused', pauses.join('\n'));
   show('watching', tasks.length > 0);
   text('watchText', tasks.join('\n'));
-  show('test', Boolean(state.destination));
+  let onProfile = false;
+  try { onProfile = profileOwner(tab?.url) === state.owner; } catch { /* Outside the configured profile. */ }
+  const api = state.watch.favorites?.source === 'API' && state.watch.likes?.source === 'API';
+  show('apiPanel', Boolean(state.app));
+  show('prepareAPI', onProfile && !api && !state.preparingAPI);
+  show('startAPI', onProfile && !api && state.preparingAPI);
+  show('webPanel', !api && !state.preparingAPI);
+  show('sessionCheck', onProfile && !api);
+  if (api) {
+    text('apiHint', '每分钟直接请求两份列表，已完成 ' + state.watch.likes.rounds +
+      ' 轮。只推新增，同一作品只发一次。请保留绑定的个人主页，无需刷新或切换列表。');
+  } else if (state.preparingAPI) {
+    text('apiHint', '关闭弹窗，在本页依次打开收藏和已赞。等待两份列表加载后，在两分钟内回来开启。已有作品只记录，不发送。');
+  } else {
+    text('apiHint', '在新标签页打开 @' + state.owner +
+      ' 的个人主页，先准备接口，再依次打开收藏和已赞。只需保留这一个主页。');
+  }
+  show('test', Boolean(state.destination && !state.app));
   show('back', false);
   show('start');
   show('review', false);
@@ -128,14 +153,18 @@ async function scan(manualKind) {
   context.contents = batch.map(item => [item.url, item.title]);
   if (status === 'first') {
     review(heading + '首次记录 ' + items.length + ' 条', '请核对来源。已有内容只记录在本机，不会发送到群里。', items);
+    text('share', '首次接入 · 手动分享已有' + names[kind]);
+    show('share', automatic && state.shareKinds.includes(kind));
   } else if (status === 'gap') {
     review(heading + '未找到已记录的视频', '请确认已回到顶部。你也可以将当前列表全部记为已读，本次不会推送。', items);
   } else if (fresh.length) {
     let info = status === 'many' ? '一次最多推送 10 条，从较早的新增开始。发送后请再次检查。' : '请核对以下链接。全群成员都可以看到推送。';
-    if (state.format === 'cover') info += '发送时上传封面，缺图时保留标题和链接。';
+    if (state.app && singleVideoLink(batch)) info += '仅发送分享链接，预览由飞书生成。';
+    else if (state.format === 'cover') info += '发送时上传封面，缺图时保留标题和链接。';
     if (!state.destination) info = '仅本地预览。连接群机器人后需重新记录当前列表。';
     review(heading + '发现 ' + fresh.length + ' 条新增', info, batch);
-    text('send', '发送 ' + batch.length + ' 条到 ' + state.destination);
+    if (state.app) text('explain', info + '接收范围包括该应用已加入的所有内部公开群和私有群。');
+    text('send', '发送 ' + batch.length + ' 条到 ' + (state.app ? '全部已加入的内部群' : state.destination));
     show('send', Boolean(state.destination));
   } else {
     const binding = state.watch[kind]?.tabId === tab.id;
@@ -143,7 +172,7 @@ async function scan(manualKind) {
     let info = '本次由你手动确认来源，无法自动推送。下次请再次检查。';
     if (automatic && !state.destination) info = '当前仅本地预览。请在设置中连接群机器人后再开启推送。';
     if (binding) info = '此页已开启自动推送。关闭标签页会停止检查。';
-    if (canWatch) info = '每分钟检查一次，新增作品将以' + formats[state.format] + '推送。关闭标签页即停止。';
+    if (canWatch) info = '每分钟检查一次。' + (state.app ? '单条视频发链接，其他作品发' : '新增作品发送') + formats[state.format] + '。关闭标签页即停止。';
     review(heading + '暂无新增', info, []);
     show('watchOptions', Boolean(canWatch));
     el('refresh').value = '0';
@@ -163,12 +192,16 @@ function action(id, operation, event = 'click') {
     buttons.forEach(b => { b.disabled = true; });
     try { await operation(); }
     catch (error) {
-      if (['send', 'retry', 'watch', 'baseline'].includes(id)) await load();
+      if (['send', 'retry', 'watch', 'baseline', 'prepareAPI', 'startAPI'].includes(id)) await load();
       notice(error.message, true);
     } finally { buttons.forEach(b => { b.disabled = false; }); }
   });
 }
 action('toggle', () => { notice(''); displaySettings(el('settings').hidden); });
+action('connect', async () => {
+  if (!await chrome.permissions.request({ permissions: ['nativeMessaging'] })) throw Error('未授权本机助手。');
+  await chrome.tabs.create({ url: chrome.runtime.getURL('connect.html') });
+});
 action('settings', async () => {
   const owner = username(el('owner').value);
   const url = el('url').value.trim();
@@ -192,6 +225,34 @@ action('clear', async () => {
   await load('本地数据已清除。');
 });
 action('scan', () => scan());
+action('prepareAPI', async () => {
+  await call('prepareAPI', { revision: state.revision });
+  await load('已准备。现在请依次打开收藏和已赞。');
+});
+action('startAPI', async () => {
+  if (!confirm('将 @' + state.owner + ' 的新增收藏和点赞发到 ' + state.destination +
+    '？每分钟请求一次两份列表，替换原有网页任务。已有作品只记录，收藏和点赞共同去重。')) return;
+  await call('startAPI', { revision: state.revision });
+  await load('已启用登录态接口推送。本次只记录，未发送消息。');
+});
+action('sessionCheck', async () => {
+  const current = await call('state');
+  const kind = Object.keys(names).find(key => current.watch[key]?.tabId === tab?.id) || null;
+  if (profileOwner(tab?.url) !== current.owner || current.owner !== state.owner) throw Error('请在配置的个人主页上验证。');
+  const { checkSessionList } = await import('./session-check.mjs');
+  notice('正在验证' + (names[kind] || '列表') + '接口。只读取首屏，不会推送。');
+  const [frame] = await chrome.scripting.executeScript({
+    target: { tabId: tab.id }, func: checkSessionList, args: [current.owner, kind]
+  }).catch(() => []);
+  const result = frame?.result;
+  if (result?.prompt) return notice(result.prompt);
+  if (!result?.ids) throw Error((names[kind] || '列表') + ' · ' + (result?.error || '此页暂不可用。'));
+  const { library } = await chrome.storage.local.get('library');
+  const seen = new Set(library?.[result.kind]);
+  const matches = result.ids.filter(id => seen.has(id)).length;
+  notice(names[result.kind] + '接口返回 ' + result.ids.length + ' 条，本机已记录 ' + matches + ' 条。未更改推送来源。');
+});
+action('share', () => chrome.tabs.create({ url: chrome.runtime.getURL('share.html') + '?kind=' + snapshot.kind }));
 action('back', () => load());
 action('test', async () => {
   if (!confirm('向 ' + state.destination + ' 发送一条真实测试消息？消息不含用户名或视频。')) return;
@@ -202,13 +263,13 @@ action('fav', () => scan('favorites'));
 action('like', () => scan('likes'));
 action('baseline', async () => {
   if (snapshot.status !== 'first' && !confirm('确认跳过本页所有视频？这些视频不会再作为本组新增推送。')) return;
-  await call('baseline', context);
+  const { recorded } = await call('baseline', context);
   await load('已静默记录，没有发送消息。');
   if (snapshot.automatic && state.destination) {
     const saved = snapshot;
     await scan();
     if (snapshot !== saved && snapshot.kind === saved.kind && snapshot.status === 'ok' && !snapshot.fresh.length) {
-      text('summary', names[saved.kind] + ' · 已静默记录 ' + saved.items.length + ' 条');
+      text('summary', names[saved.kind] + ' · 已静默记录 ' + recorded + ' 条');
     }
   }
 });
@@ -219,7 +280,8 @@ action('send', async () => {
 action('watch', async () => {
   const refreshMinutes = Number(el('refresh').value);
   const mode = refreshMinutes ? '每 ' + refreshMinutes + ' 分钟刷新后台标签页，并尝试重新选择该列表。' : '只检查已加载的内容。';
-  if (!confirm('将 @' + state.owner + ' 的新增' + names[context.kind] + '以' + formats[state.format] + '自动发到 ' + state.destination + '？\n' + mode)) return;
+  const method = state.app ? '单视频发链接，其他发' + formats[state.format] + '，收藏和点赞共同去重。' : '发送' + formats[state.format] + '。';
+  if (!confirm('将 @' + state.owner + ' 的新增' + names[context.kind] + '自动发到 ' + state.destination + '？\n' + method + mode)) return;
   await call('watch', { ...context, refreshMinutes });
   await load(refreshMinutes ? '自动推送已开启。请把此标签页留在后台。' : '自动推送已开启。保持该列表打开，等网页更新后检查。');
 });

@@ -29,11 +29,14 @@ DogeBot/
 
 - `apps/server`：服务端应用，提供 REST API、SQLite 存储、多用户登录、飞书 bot 手动绑定、扫码创建绑定、飞书 WebSocket 长连接、机器人命令处理。
 - `apps/desktop`：桌面客户端，提供服务端 URL、用户名、密码登录入口，并支持手动绑定、扫码创建绑定、探测、删除当前用户绑定的飞书 bot。
-- `apps/tiktok-extension` 在浏览器本地记录已见视频，支持手动预览、后台检查和自定义机器人推送。
+- `apps/tiktok-extension` 在浏览器本地记录已见视频，支持手动预览、后台检查、单群 Webhook 和[应用机器人多群推送](apps/tiktok-extension/README.md#应用机器人与多群接入)。
 
 ## 快速开始
 
-仅使用 TikTok 同步时，在 Chrome 的 `chrome://extensions/` 开启并保持开发者模式，点击「加载已解压的扩展程序」，选择 `apps/tiktok-extension/extension`。登录 TikTok，打开个人主页的收藏或已赞，在「拾集」中配置目标群并静默记录。视频链接和标题卡片无需构建或启动其他服务。带图卡片另需安装 [macOS 封面助手](apps/tiktok-extension/README.md#在-macos-上启用封面卡片)。
+仅使用 TikTok 同步时，在 `chrome://extensions/` 开启并保持开发者模式，点击「加载已解压的扩展程序」，选择 `apps/tiktok-extension/extension`。无需启动 DogeBot 桌面端或服务端。
+
+- **收藏和点赞自动推送**　使用 macOS、Chrome 和飞书应用机器人，按[中文安装与登录态接口指南](apps/tiktok-extension/README.md#用登录态定时推送收藏和点赞)安装本机助手。在自己的个人主页打开拾集，点「准备收藏和点赞接口」，依次打开「收藏」「已赞」，再点「开启双列表接口推送」。保留这一个主页即可。首次只记录，此后每分钟检查两个列表，同一作品只推一次。
+- **单群 Webhook**　可用[网页模式](apps/tiktok-extension/README.md#接通群推送)分别检查收藏和点赞。链接或标题卡片无需安装本机助手，封面卡片另需[配置图片上传](apps/tiktok-extension/README.md#在-macos-上启用封面卡片)。
 
 安装、构建和运行服务端使用 Node.js `24` 及以上版本。虽然当前 `package.json` 的 engines 仍允许部分 `22.x` / `23.x`，贴纸生成依赖要求 Node.js `>=24.0.0`。
 

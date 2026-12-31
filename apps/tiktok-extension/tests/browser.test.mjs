@@ -39,7 +39,8 @@ test('弹窗授权、接口预览、刷新后恢复列表、网页回退、重�
           return route.fulfill({ contentType: 'text/html', body: template.replace('<script type="module" src="popup.js"></script>',
             '<script type="module">await import("./worker.js"); await import("./popup.js");</script>') });
         }
-        if (['popup.css', 'popup.js', 'worker.js', 'core.mjs', 'cards.mjs', 'covers.mjs', 'read-list.mjs', 'network.mjs'].includes(name)) {
+        if (['popup.css', 'popup.js', 'worker.js', 'core.mjs', 'cards.mjs', 'covers.mjs', 'read-list.mjs',
+          'network.mjs', 'api-watch.mjs', 'session-check.mjs'].includes(name)) {
           return route.fulfill({ path: path.join(root, name), contentType: name === 'popup.css' ? 'text/css' : 'text/javascript' });
         }
       }
@@ -68,6 +69,14 @@ test('弹窗授权、接口预览、刷新后恢复列表、网页回退、重�
     const liked = await scan(['demo', null]);
     assert.equal(liked.kind, 'likes');
     assert.equal(liked.hrefs.length, 1);
+    const longList = Array.from({ length: 234 }, (_, i) => link(i)).join('');
+    await profile.setContent(list('<div data-e2e="user-liked-item-list">' + longList + '</div>'));
+    assert.deepEqual((await scan(['demo', null])).olderHrefs, []);
+    const history = await scan(['demo', null, null, false, true, 10000]);
+    assert.equal(history.hrefs.length, 150);
+    assert.equal(history.thumbnails.length, 150);
+    assert.equal(history.olderHrefs.length, 84);
+    assert.equal(history.olderHrefs[0], 'https://www.tiktok.com' + videoPath(150).split('?')[0]);
     await profile.setContent(list('<button role="tab" aria-selected="true">Videos</button>' + link(3)));
     assert.ok((await scan(['demo', 'likes'])).error);
     await profile.setContent(list(link(1)));

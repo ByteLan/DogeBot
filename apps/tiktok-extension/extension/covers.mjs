@@ -1,6 +1,6 @@
 import { videoTitle } from './cards.mjs';
 
-const host = 'com.dogebot.tiktok_cover';
+export const host = 'com.dogebot.tiktok_cover';
 const origins = ['https://p16-common-sign.tiktokcdn.com', 'https://p19-common-sign.tiktokcdn.com'];
 export const coverPermission = { permissions: ['nativeMessaging'], origins: origins.map(origin => origin + '/*') };
 
@@ -47,7 +47,7 @@ async function imageBlob(url) {
 }
 
 // Decode in Chrome, bound output dimensions and strip metadata. The host sees only JPEG bytes.
-async function upload(url) {
+async function upload(url, appId) {
   const blobIn = await imageBlob(url).catch(() => { throw Error('无法读取封面，请刷新列表后重新检查。'); });
   const bitmap = await createImageBitmap(blobIn).catch(() => { throw Error('封面格式不可用，请检查列表。'); });
   const scale = Math.min(1, 960 / Math.max(bitmap.width, bitmap.height));
@@ -60,14 +60,16 @@ async function upload(url) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let binary = '';
   for (let i = 0; i < bytes.length; i += 16384) binary += String.fromCharCode(...bytes.subarray(i, i + 16384));
-  const reply = await chrome.runtime.sendNativeMessage(host, { type: 'upload', image: btoa(binary) }).catch(() => null);
+  const message = { type: 'upload', image: btoa(binary) };
+  if (appId) message.appId = appId;
+  const reply = await chrome.runtime.sendNativeMessage(host, message).catch(() => null);
   if (/^img_[\w-]{6,160}$/.test(reply?.imageKey)) return reply.imageKey;
   throw Error('上传封面失败。请检查本机助手和飞书应用权限，群消息尚未发送。');
 }
 
-export async function prepareItems(items, format) {
+export async function prepareItems(items, format, appId) {
   const batch = items.map(({ id, url }) => ({ id, url }));
-  if (format === 'text') return batch;
+  if (format === 'text' || format === 'link') return batch;
   items.forEach((item, i) => { batch[i].title = videoTitle(item); });
   if (format !== 'cover') return batch;
   if (!await chrome.permissions.contains(coverPermission)) throw Error('请在设置中重新授权封面卡片。');
@@ -79,7 +81,7 @@ export async function prepareItems(items, format) {
       const i = next++;
       const url = coverURL(items[i].cover);
       if (!url) continue;
-      try { batch[i].imageKey = await upload(url); }
+      try { batch[i].imageKey = await upload(url, appId); }
       catch (err) { failed = err; }
     }
   }

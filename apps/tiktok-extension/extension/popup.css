@@ -13,7 +13,7 @@ p { font-size: 13px; margin: 5px 0 12px; color: var(--soft) }
 .sub, footer { color: var(--soft); font-size: 12px; font-weight: 400 }
 .line { justify-content: space-between; margin-top: 14px; gap: 4px }
 #user { text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
-#target { flex-shrink: 0 }
+#target { max-width: 73%; text-align: right; overflow-wrap: anywhere }
 .stats { display: grid; grid-template-columns: repeat(3,1fr); background: #e7f4ed; border-radius: 12px; margin-top: 12px; padding: 13px 0 }
 .stats div { font-size: 12px; text-align: center; color: #375a50 }
 .stats div + div { border-left: 1px solid #c7dfd3 }

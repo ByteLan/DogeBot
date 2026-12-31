@@ -26,10 +26,19 @@
     </div>
     <div id="paused" role="status" hidden></div>
     <div id="start">
-      <h2>检查个人主页</h2>
-      <p>打开自己的收藏或点赞，回到列表顶部。首次记录不发消息，之后可预览新增或开启自动推送。</p>
-      <button id="scan" class="primary">检查当前列表</button>
-      <button id="test" class="quiet center" hidden>向群机器人发送测试消息</button>
+      <div id="apiPanel" hidden>
+        <h2>收藏和点赞 · 登录态接口</h2>
+        <p id="apiHint"></p>
+        <button id="prepareAPI" class="primary" hidden>准备收藏和点赞接口</button>
+        <button id="startAPI" class="primary" hidden>开启双列表接口推送</button>
+      </div>
+      <div id="webPanel">
+        <h2>检查个人主页</h2>
+        <p>打开自己的收藏或点赞，回到列表顶部。首次记录不发消息，之后可预览新增或开启自动推送。</p>
+        <button id="scan" class="primary">检查当前列表</button>
+        <button id="sessionCheck" class="quiet center" hidden>只读验证登录态接口</button>
+        <button id="test" class="quiet center" hidden>向群机器人发送测试消息</button>
+      </div>
     </div>
     <div id="choose" hidden>
       <h2>请确认当前列表</h2>
@@ -54,6 +63,7 @@
         <button class="primary" id="watch">开启自动推送</button>
       </div>
       <button id="baseline" hidden>静默记录当前列表</button>
+      <button id="share" hidden>首次接入 · 手动分享</button>
       <button class="primary" id="retry" hidden>重试推送</button>
       <button id="discard" hidden>已处理，跳过这批</button>
     </div>
@@ -66,11 +76,15 @@
     <input id="owner" autocomplete="off" placeholder="@username" required maxlength="33">
     <label class="networkChoice"><input type="checkbox" id="network"> 优先读取接口响应</label>
     <div class="sub">授权后仅在此个人主页监听收藏和点赞。启用后刷新一次，未命中时使用网页链接。</div>
+    <button id="connect" type="button">应用机器人 · 连接与查群</button>
+    <p id="appHint" hidden></p>
+    <div id="webhookFields">
     <label for="url">飞书或 Lark 群机器人 Webhook</label>
     <input id="url" type="password" autocomplete="off" placeholder="可留空，仅本地预览">
     <label for="secret">签名密钥 <span class="sub">选填</span></label>
     <input id="secret" type="password" autocomplete="off" placeholder="机器人开启签名校验时填写">
     <label id="removeWrap" hidden><input type="checkbox" id="removeSecret"> 清除原签名密钥</label>
+    </div>
     <label for="format">群消息格式</label>
     <select id="format">
       <option value="text">视频链接</option>

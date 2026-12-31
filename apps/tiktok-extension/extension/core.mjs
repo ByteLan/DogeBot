@@ -17,16 +17,24 @@ export function profileOwner(address) {
   return username(match[1]);
 }
 
-export function videoLinks(hrefs) {
+export function videoLinks(hrefs, includePhotos = false) {
   const videos = new Map();
   for (const href of hrefs) {
     let url;
     try { url = new URL(href, 'https://www.tiktok.com'); } catch { continue; }
     if (url.origin !== 'https://www.tiktok.com') continue;
-    const match = url.pathname.match(/^\/@[a-zA-Z0-9_.]{1,32}\/video\/(\d{10,24})\/?$/);
+    const match = url.pathname.match(/^\/@[a-zA-Z0-9_.]{1,32}\/(?:video|photo)\/(\d{10,24})\/?$/);
+    if (!includePhotos && url.pathname.includes('/photo/')) continue;
     if (match) videos.set(match[1], { id: match[1], url: url.origin + url.pathname.replace(/\/$/, '') });
   }
   return [...videos.values()];
+}
+
+// Keep identifiers and tracking parameters out of group messages and storage.
+export function singleVideoLink(items) {
+  if (items.length !== 1) return;
+  const [video] = videoLinks([items[0].url]);
+  if (video && video.url === items[0].url) return video.url + '?is_from_webapp=1&sender_device=pc';
 }
 
 // Lists must be ordered newest first. Scrolling into older rows must not generate notifications.

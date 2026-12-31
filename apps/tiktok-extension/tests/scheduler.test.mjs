@@ -30,7 +30,7 @@ async function setup(t) {
         return [{ result: calls.snapshot }];
       }
       if (args[2]) await calls.restore?.();
-      return [{documentId: 'current', result: { kind: 'likes', hrefs: [...calls.links], automatic: true }}];
+      return [{documentId: 'current', result: { kind: calls.kind || 'likes', hrefs: [...calls.links], automatic: true }}];
     } },
     alarms: { async create() {}, async clear() {}, async get() {}, onAlarm: event('time') },
     action: { async setBadgeBackgroundColor() {}, async setBadgeText({text}) { calls.badge = text; } },
@@ -60,6 +60,316 @@ async function setup(t) {
   const complete = () => events.change(3, {status: 'complete'});
   return { tab, alarm, complete, calls, run, due, age, events, preview };
 }
+
+async function setupAPI(t) {
+  const env = await setup(t);
+  const { run, calls } = env;
+  const appId = 'cli_fixture';
+  const messages = [];
+  const row = i => ({ id: String(7345678901234567890n + BigInt(i)), author: 'author', title: '标题 ' + i, photo: i === 5 });
+  const pages = { favorites: [row(1), row(2)], likes: [row(0), row(3)] };
+  const requests = { likes: '/api/favorite/item_list/', favorites: '/api/user/collect/item_list/' };
+  chrome.runtime.sendNativeMessage = async (_, req) => {
+    if (req.type === 'groups') return { appId, appName: '模拟应用', bound: true, recipients: ['oc_demo'] };
+    assert.equal(req.type, 'publish');
+    messages.push(req.job);
+    if (calls.failSend) throw Error('没有回执');
+    return { appId, delivered: 1, skipped: 0 };
+  };
+  await run('switchChannel', { appId, revision: (await run('state')).revision });
+  const revision = (await run('state')).revision;
+  calls.polls = [];
+  chrome.scripting.executeScript = async ({ func, args, world, target }) => {
+    assert.equal(func.name, 'checkSessionList');
+    assert.equal(world, 'ISOLATED');
+    assert.equal(target.tabId, 3);
+    const [owner, kind, action, request] = args;
+    assert.equal(owner, 'demo');
+    if (action === 'prepare') return [{ result: { expires: Date.now() + 120000 } }];
+    if (action === 'collect') return [{ result: { requests } }];
+    assert.equal(action, 'poll');
+    assert.equal(request, requests[kind]);
+    calls.polls.push(kind);
+    await calls.read?.(kind);
+    if (calls.failRead === kind) return [{ result: { error: '网络超时', transient: true } }];
+    return [{ result: { kind, rows: pages[kind] } }];
+  };
+  const start = async () => {
+    await run('prepareAPI', { revision });
+    assert.equal((await run('state')).preparingAPI, true);
+    await run('startAPI', { revision });
+  };
+  await start();
+  assert.deepEqual(messages, []);
+  assert.equal((await run('state')).likes, 2);
+  assert.equal((await run('state')).favorites, 2);
+  return { ...env, pages, row, messages, start };
+}
+
+test('同一标签页轮询两个接口，切换时只记录，两次同时检查和重复点赞均只发一次', async t => {
+  const { calls, run, alarm, pages, row, messages, events } = await setupAPI(t);
+  assert.equal((await run('state')).watch.likes.source, 'API');
+  assert.doesNotMatch(JSON.stringify(await run('state')), /item_list|secUid/);
+  await assert.rejects(run('scan'), /接口推送中/);
+  pages.favorites.unshift(row(4), row(4));
+  pages.likes.unshift(row(4), row(5));
+  await Promise.all([alarm(), alarm()]);
+  assert.deepEqual(messages.map(m => [m.kind, m.format, m.items.map(i => i.id)]), [
+    ['favorites', 'link', [row(4).id]], ['likes', 'title', [row(5).id]]
+  ]);
+  assert.match(messages[1].items[0].url, /\/photo\//);
+  pages.likes = [row(0), row(3), row(9)];
+  await alarm();
+  pages.likes = [row(5), row(6), row(0), row(3)];
+  await alarm();
+  await alarm();
+  assert.equal(messages.length, 3);
+  assert.deepEqual(messages[2].items.map(i => i.id), [row(6).id]);
+  assert.equal((await run('state')).sent, 3);
+  assert.equal(calls.refreshes, 0);
+  assert.deepEqual(calls.requests, []);
+  await events.close(3);
+  assert.deepEqual((await run('state')).watch, {});
+  assert.match((await run('state')).paused.likes, /关闭/);
+  assert.match((await run('state')).paused.favorites, /关闭/);
+});
+
+test('接口网络失败不推进记录，恢复后只推新增，失去交集同时暂停两份列表', async t => {
+  const { calls, run, alarm, pages, row, messages } = await setupAPI(t);
+  pages.likes.unshift(row(4));
+  calls.failRead = 'favorites';
+  await alarm();
+  assert.equal((await run('state')).watch.likes.rounds, 0);
+  assert.equal((await run('state')).likes, 2);
+  calls.failRead = null;
+  await alarm();
+  assert.equal(messages.length, 1);
+  pages.favorites.unshift(row(7));
+  pages.likes = [row(8)];
+  await alarm();
+  assert.equal(messages.length, 1);
+  assert.match((await run('state')).paused.likes, /交集/);
+  assert.deepEqual((await run('state')).watch, {});
+});
+
+test('两个接口异常连续三轮时暂停，旧网页检查不会接管', async t => {
+  const { calls, run, alarm, messages } = await setupAPI(t);
+  calls.failRead = 'likes';
+  for (let i = 1; i <= 3; i++) {
+    await alarm();
+    const { watch, paused } = await run('state');
+    if (i < 3) assert.equal(watch.likes.rounds, 0);
+    else {
+      assert.deepEqual(watch, {});
+      assert.match(paused.likes, /网络超时/);
+      assert.equal(paused.likes, paused.favorites);
+    }
+  }
+  calls.failRead = null;
+  await alarm();
+  assert.equal(calls.polls.length, 8);
+  assert.equal(calls.refreshes, 0);
+  assert.deepEqual(messages, []);
+});
+
+test('等待接口期间停止检查，迟到的结果不能发送或恢复任务', async t => {
+  const { calls, run, alarm, pages, row, messages } = await setupAPI(t);
+  const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  calls.read = () => { started.resolve(); return gate.promise; };
+  pages.likes.unshift(row(4));
+  const tick = alarm();
+  await started.promise;
+  await run('stop');
+  gate.resolve();
+  await tick;
+  assert.deepEqual(messages, []);
+  assert.deepEqual((await run('state')).watch, {});
+});
+
+test('接口推送丢失回执后不自动重发，手动重试复用批次，重开时沿用记录', async t => {
+  const { calls, run, alarm, pages, row, messages, start } = await setupAPI(t);
+  calls.failSend = true;
+  pages.likes.unshift(row(7));
+  await alarm();
+  await alarm();
+  assert.equal(messages.length, 1);
+  const { pending, watch } = await run('state');
+  assert.deepEqual(watch, {});
+  assert.equal(pending.batch, messages[0].batch);
+  calls.failSend = false;
+  await run('retry', { batch: pending.batch });
+  assert.equal(messages[1].batch, pending.batch);
+  await start();
+  pages.favorites.unshift(row(7));
+  await alarm();
+  assert.equal(messages.length, 2);
+  assert.equal((await run('state')).sent, 1);
+});
+
+test('应用切换保留记录并停表，分列表重新静默记录，查群与切换均不调用 Webhook', async t => {
+  const { run, calls, preview, alarm } = await setup(t);
+  const appId = 'cli_fixture';
+  let groups = ['oc_a', 'oc_b'];
+  const publications = [];
+  chrome.runtime.sendNativeMessage = async (_, req) => {
+    assert.equal(req.appId, appId);
+    assert.doesNotMatch(JSON.stringify(req), /LOCAL-TEST-ONLY|secret|webhook/i);
+    if (req.type === 'groups') return { appId, appName: '模拟应用', bound: true, recipients: groups };
+    assert.equal(req.type, 'publish');
+    publications.push(req.job);
+    return { appId, delivered: groups.length, skipped: 0 };
+  };
+  await run('switchChannel', { appId, revision: (await run('state')).revision });
+  const state = await run('state');
+  assert.deepEqual(state.watch, {});
+  assert.equal(state.likes, 1);
+  await assert.rejects(run('test'), /只读/);
+  await alarm();
+  for (const kind of ['likes', 'favorites']) {
+    calls.kind = kind;
+    calls.links = [first];
+    assert.equal((await run('scan', { kind })).status, 'first');
+    await run('baseline', { kind, preview });
+    calls.links.unshift(kind === 'likes' ? second : second.replace(/1$/, '2'));
+    const scan = await run('scan', { kind });
+    const args = { kind, format: 'title', revision: state.revision, count: 1,
+      preview: scan.items.map(i => i.id), contents: scan.fresh.map(i => [i.url, i.title]) };
+    groups = [];
+    await assert.rejects(run('send', args), /没有加入/);
+    assert.equal((await run('state')).pending, null);
+    groups = ['oc_a', 'oc_b'];
+    await run('send', args);
+  }
+  assert.deepEqual(publications.map(p => p.kind), ['likes', 'favorites']);
+  assert.deepEqual(publications.map(p => p.format), ['link', 'link']);
+  assert.deepEqual(publications[0].recipients, groups);
+  assert.equal((await run('state')).sent, 2);
+  assert.deepEqual(calls.requests, []);
+  await run('switchChannel', { appId: null, revision: state.revision });
+  assert.match((await run('state')).destination, /ONLY/);
+});
+
+test('自动推送按两个列表的并集去重，不吞掉重复项后面的新内容，双标签同轮只发送一次', async t => {
+  const { run, calls, alarm } = await setup(t);
+  const appId = 'cli_fixture';
+  const published = [];
+  const formats = [];
+  chrome.runtime.sendNativeMessage = async (_, req) => {
+    if (req.type === 'groups') return { appId, appName: '模拟应用', bound: true, recipients: ['oc_demo'] };
+    published.push(req.job.items.map(i => i.url));
+    formats.push(req.job.format);
+    return { appId, delivered: 1, skipped: 0 };
+  };
+  await run('switchChannel', { appId, revision: (await run('state')).revision });
+  const pages = { likes: [first], favorites: [second] };
+  chrome.scripting.executeScript = async ({ target, args }) => {
+    assert.equal(args[4], true);
+    const kind = target.tabId === 3 ? 'likes' : 'favorites';
+    return [{documentId: 'current', result: { kind, hrefs: [...pages[kind]], automatic: true }}];
+  };
+  for (const [kind, tabId] of [['likes', 3], ['favorites', 4]]) {
+    const preview = [pages[kind][0].split('/').pop()];
+    await run('baseline', { kind, tabId, preview });
+    await run('watch', { kind, tabId, preview, refreshMinutes: 5 });
+  }
+  await alarm();
+  assert.deepEqual(published, []);
+  const photo = second.replace(/1$/, '2').replace('/video/', '/photo/');
+  const third = second.replace(/1$/, '3');
+  pages.likes.unshift(second, photo);
+  pages.favorites.unshift(photo, third);
+  await alarm();
+  await alarm();
+  assert.deepEqual(published, [[photo], [third]]);
+  assert.deepEqual(formats, ['title', 'link']);
+  pages.likes.unshift(third);
+  pages.favorites.unshift(first);
+  await alarm();
+  assert.equal(published.length, 2);
+  const state = await run('state');
+  assert.equal(state.sent, 2);
+  assert.deepEqual(Object.keys(state.watch), ['likes', 'favorites']);
+  assert.deepEqual(calls.requests, []);
+});
+
+test('应用开启时静默纳入已加载的后续页，旧点赞改为收藏不会重发', async t => {
+  const { run, preview, calls } = await setup(t);
+  const appId = 'cli_fixture';
+  chrome.runtime.sendNativeMessage = async (_, req) => {
+    assert.equal(req.type, 'groups');
+    return { appId, appName: '模拟应用', bound: true, recipients: ['oc_demo'] };
+  };
+  await run('switchChannel', { appId, revision: (await run('state')).revision });
+  let history = [second, second, 'https://example.org/@bad/video/7345678901234567895'];
+  chrome.scripting.executeScript = async ({ args }) => [{
+    result: { kind: calls.kind || 'likes', hrefs: [...calls.links], automatic: true,
+      olderHrefs: args[5] === 10000 && !calls.kind ? history : [] }
+  }];
+  assert.equal((await run('baseline', { preview })).recorded, 2);
+  history = [second.replace(/1$/, '2').replace('/video/', '/photo/')];
+  assert.equal((await run('scan')).items.length, 1);
+  await run('watch', { preview, refreshMinutes: 5 });
+  assert.equal((await run('state')).likes, 3);
+  calls.kind = 'favorites';
+  await run('baseline', { kind: calls.kind, preview });
+  calls.links.unshift(...history, second);
+  const result = await run('scan', { kind: calls.kind });
+  assert.deepEqual(result.fresh, []);
+  assert.equal((await run('state')).sent, 0);
+  assert.deepEqual(calls.requests, []);
+});
+
+test('首次手动导入两份列表，逐张确认，锁群且不重复，结束后不启动检查', async t => {
+  const { run, calls, tab } = await setup(t);
+  chrome.tabs.query = async () => [tab];
+  // chrome.storage serializes dictionaries, so key order is not preserved.
+  const original = chrome.storage.session.get;
+  chrome.storage.session.get = async key => JSON.parse(JSON.stringify(await original(key), (_, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value));
+  const appId = 'cli_fixture', published = [];
+  chrome.runtime.sendNativeMessage = async (_, req) => {
+    if (req.type === 'groups') return { appId, appName: '样例', bound: true, recipients: ['oc_a', 'oc_b'] };
+    published.push(req.job);
+    return { appId, delivered: 1, skipped: 0 };
+  };
+  await run('switchChannel', { appId, revision: (await run('state')).revision });
+  await assert.rejects(run('sharePreview', { kind: 'favorites' }), /收藏列表/);
+  calls.kind = 'favorites';
+  calls.links = Array.from({ length: 21 }, (_, i) => first.slice(0, -2) + String(i).padStart(2, '0'));
+  for (let i = 0; i < 3; i++) {
+    const kind = 'favorites';
+    const { nonce, cards, count } = await run('sharePreview', { kind });
+    assert.equal(count, 21 - i * 7);
+    assert.equal(cards, 3 - i);
+    if (i) await assert.rejects(run('shareCard', { kind, nonce, chat: 'oc_b' }), /预览/);
+    const result = await run('shareCard', { kind, nonce, chat: 'oc_a' });
+    assert.equal(result.sent, 7);
+    await assert.rejects(run('shareCard', { kind, nonce, chat: 'oc_a' }));
+  }
+  assert.deepEqual(published.flatMap(p => p.items.map(item => item.url)), calls.links);
+  assert.ok(published.every(p => p.kind === 'favorites' && p.recipients.join() === 'oc_a'));
+  await assert.rejects(run('sharePreview', { kind: 'favorites' }));
+  const state = await run('state');
+  assert.equal(state.sent, 21);
+  assert.equal(state.likes, 1);
+  assert.deepEqual(state.shareKinds, ['likes']);
+  calls.kind = 'likes';
+  calls.links = Array.from({ length: 92 }, (_, i) =>
+    first.slice(0, -2).replace('/video/', [69, 75].includes(i) ? '/photo/' : '/video/') + String(i).padStart(2, '0'));
+  for (let i = 0; i < 10; i++) {
+    const { nonce, cards } = await run('sharePreview', { kind: 'likes' });
+    assert.equal(cards, 10 - i);
+    await run('shareCard', { kind: 'likes', nonce, chat: 'oc_a' });
+  }
+  assert.deepEqual(published.filter(p => p.kind === 'likes').flatMap(p => p.items.map(item => item.url)), calls.links);
+  assert.deepEqual((await run('state')).shareKinds, []);
+  assert.deepEqual((await run('state')).watch, {});
+  assert.equal((await run('state')).favorites, 21);
+  assert.deepEqual(state.watch, {});
+  assert.equal(calls.requests.length, 0);
+});
 
 test('接口含尚未显示的新增时暂停自动推送，手动确认时再次核对链接', async t => {
   const { alarm, calls, run } = await setup(t);
