@@ -42,24 +42,20 @@ export async function checkSessionList(owner, kind, operation = 'verify', reques
   } else {
     // On a separate tab the resource buffer can fill before the user opens a
     // list. Observe exactly the next list load, then wait for a second click.
-    const pair = operation === 'prepare' || operation === 'collect';
+    const pair = ['prepare', 'restore', 'collect'].includes(operation);
     const slot = Symbol.for(pair ? 'dogebot.session-pair.v1' : 'dogebot.session-check.v1');
     let capture = globalThis[slot];
-    if (operation === 'collect') {
-      if (!capture || capture.owner !== owner || capture.expires <= Date.now()) return { error: '请重新准备接口。' };
-      const { favorites, likes } = capture.requests;
-      if (!favorites || !likes) return { error: '还需打开' + (!favorites ? '收藏' : '已赞') + '列表，加载后重试。' };
-      const a = new URL(favorites).searchParams.get('secUid');
-      const b = new URL(likes).searchParams.get('secUid');
-      if (capture.ambiguous || (a && b && a !== b)) return { error: '列表来源不一致，请回到本人主页重新准备。' };
-      capture.stop();
-      return { requests: { favorites, likes } };
-    }
-    if (pair || !capture || capture.owner !== owner || capture.expires <= Date.now()) {
+    const now = Date.now();
+    // The page's isolated world can disappear while the extension still has
+    // a valid draft. Only recover timings from this preparation window.
+    const restoring = pair && operation !== 'prepare' && Number.isSafeInteger(request);
+    if (restoring && (request <= now || request > now + 120000)) return { expired: true };
+    if (operation === 'prepare' || !capture || capture.owner !== owner || capture.expires <= now ||
+        (restoring && capture.expires !== request)) {
       capture?.stop();
-      const observer = new PerformanceObserver(batch => {
+      const collect = entries => {
         if (!samePage() || capture.expires <= Date.now()) return capture.stop();
-        for (const entry of batch.getEntries()) {
+        for (const entry of entries) {
           const next = parse(entry);
           if (!next) continue;
           if (pair) {
@@ -73,14 +69,35 @@ export async function checkSessionList(owner, kind, operation = 'verify', reques
           break;
         }
         if (pair && capture.requests.likes && capture.requests.favorites) observer.disconnect();
-      });
-      capture = { owner, requests: {}, expires: Date.now() + 120000, stop() {
+      };
+      const observer = new PerformanceObserver(batch => collect(batch.getEntries()));
+      capture = { owner, requests: {}, expires: restoring ? request : now + 120000, stop() {
         observer.disconnect();
         if (globalThis[slot] === capture) delete globalThis[slot];
       } };
       globalThis[slot] = capture;
       observer.observe({ type: 'resource' });
-      setTimeout(capture.stop, 120000);
+      setTimeout(capture.stop, capture.expires - now);
+      if (restoring) {
+        collect(performance.getEntriesByType('resource').filter(entry =>
+          performance.timeOrigin + entry.startTime >= request - 120000));
+      }
+    }
+    if (operation === 'collect') {
+      const { favorites, likes } = capture.requests;
+      const a = favorites && new URL(favorites).searchParams.get('secUid');
+      const b = likes && new URL(likes).searchParams.get('secUid');
+      if (capture.ambiguous || (a && b && a !== b)) {
+        capture.stop();
+        return { error: '列表来源不一致，请回到本人主页重新准备。', conflict: true };
+      }
+      if (!favorites || !likes) {
+        const missing = [!favorites && '收藏', !likes && '已赞'].filter(Boolean);
+        return { error: '正在等待' + missing.join('和') + '。请在本页打开相应列表，加载后再点开启。' };
+      }
+      // Keep the sanitized pair until expiry so a failed first request can
+      // be retried without requiring another pair of page loads.
+      return { requests: { favorites, likes } };
     }
     if (pair) return { expires: capture.expires };
     if (!capture.next) return { prompt: '请在两分钟内打开收藏或已赞，列表加载后再点一次只读验证。' };

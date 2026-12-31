@@ -81,6 +81,7 @@ test('模拟扩展后台，检查重试、并发去重、取消和更换接收�
     alarms: { async create() {}, async clear() {}, async get() {}, onAlarm: {addListener() {}} },
     action: {async setBadgeBackgroundColor() {}, async setBadgeText() {}},
     storage: { local: area(), session: area() },
+    permissions: { remove: vi.fn(async () => true) },
     tabs: { async get() { return { url: 'https://www.tiktok.com/@demo' }; }, onRemoved: { addListener() {} }, onUpdated: { addListener() {} } },
     scripting: { async executeScript() { return [{result: { hrefs, kind, automatic: true }}]; } }
   };
@@ -150,5 +151,6 @@ test('模拟扩展后台，检查重试、并发去重、取消和更换接收�
   await run('tick', {kind});
   assert.equal(sent.length, 3);
   await run('clear');
+  assert.deepEqual(chrome.permissions.remove.mock.calls, [[{ origins: ['https://www.tiktok.com/*'] }]]);
   assert.equal((await run('state')).owner, undefined);
 });

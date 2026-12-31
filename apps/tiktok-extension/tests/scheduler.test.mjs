@@ -61,7 +61,7 @@ async function setup(t) {
   return { tab, alarm, complete, calls, run, due, age, events, preview };
 }
 
-async function setupAPI(t) {
+async function setupAPI(t, autoResume = false) {
   const env = await setup(t);
   const { run, calls } = env;
   const appId = 'cli_fixture';
@@ -82,10 +82,10 @@ async function setupAPI(t) {
   chrome.scripting.executeScript = async ({ func, args, world, target }) => {
     assert.equal(func.name, 'checkSessionList');
     assert.equal(world, 'ISOLATED');
-    assert.equal(target.tabId, 3);
+    assert.equal(target.tabId, env.tab.id);
     const [owner, kind, action, request] = args;
     assert.equal(owner, 'demo');
-    if (action === 'prepare') return [{ result: { expires: Date.now() + 120000 } }];
+    if (action === 'prepare' || action === 'restore') return [{ result: { expires: Date.now() + 120000 } }];
     if (action === 'collect') return [{ result: { requests } }];
     assert.equal(action, 'poll');
     assert.equal(request, requests[kind]);
@@ -97,13 +97,13 @@ async function setupAPI(t) {
   const start = async () => {
     await run('prepareAPI', { revision });
     assert.equal((await run('state')).preparingAPI, true);
-    await run('startAPI', { revision });
+    await run('startAPI', { revision, authorize: true, autoResume });
   };
   await start();
   assert.deepEqual(messages, []);
   assert.equal((await run('state')).likes, 2);
   assert.equal((await run('state')).favorites, 2);
-  return { ...env, pages, row, messages, start };
+  return { ...env, pages, row, messages, start, revision };
 }
 
 test('同一标签页轮询两个接口，切换时只记录，两次同时检查和重复点赞均只发一次', async t => {
@@ -129,9 +129,142 @@ test('同一标签页轮询两个接口，切换时只记录，两次同时检�
   assert.equal(calls.refreshes, 0);
   assert.deepEqual(calls.requests, []);
   await events.close(3);
+  await alarm();
+  assert.equal((await run('state')).watch.likes.tabId, null);
+  assert.equal((await run('state')).watch.favorites.tabId, null);
+  assert.equal(messages.length, 3);
+});
+
+test('自动接续复用本人主页，拒绝其他账号和隐身页，保留中断期间新增和跨列表去重', async t => {
+  const { tab, run, events, alarm, row, pages, messages } = await setupAPI(t, true);
+  await events.close(3);
+  tab.id = 8;
+  chrome.tabs.query = async ({ url }) => {
+    assert.ok(url.includes(page));
+    return [{ ...tab, id: 4, incognito: true }, { ...tab, id: 5, url: page + '2' },
+      { ...tab, id: 6, url: first }, tab];
+  };
+  chrome.tabs.create = vi.fn();
+  pages.likes.unshift(row(6), row(4));
+  pages.favorites.unshift(row(6));
+  await Promise.all([alarm(), alarm()]);
+  await alarm();
+  assert.equal(chrome.tabs.create.mock.calls.length, 0);
+  assert.deepEqual(messages.map(m => m.items.map(item => item.id)), [[row(6).id], [row(4).id]]);
+  const state = await run('state');
+  assert.equal(state.watch.likes.tabId, 8);
+  assert.equal(state.watch.favorites.tabId, 8);
+  assert.equal(state.watch.favorites.rounds, 2);
+  assert.equal(state.sent, 2);
+});
+
+test('没有可用主页只补开一个后台页，加载完成和定时检查并发也只投递一次', async t => {
+  const { tab, events, run, pages, row, alarm, messages } = await setupAPI(t, true);
+  await events.close(3);
+  chrome.tabs.query = async () => [];
+  chrome.windows = { async getAll() { return [{ id: 1, incognito: true }, { id: 2 }]; } };
+  chrome.tabs.create = vi.fn(async () => Object.assign(tab, { id: 9, status: 'loading' }));
+  pages.likes.unshift(row(7));
+  await Promise.all([alarm(), alarm()]);
+  assert.deepEqual(chrome.tabs.create.mock.calls, [[{ active: false, url: page, windowId: 2 }]]);
+  assert.equal(messages.length, 0);
+  tab.status = 'complete';
+  await Promise.all([events.change(9, { status: 'complete' }), alarm()]);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].items[0].id, row(7).id);
+  assert.equal((await run('state')).watch.likes.tabId, 9);
+  await events.close(9);
+  await run('stop');
+  await alarm();
+  assert.equal(chrome.tabs.create.mock.calls.length, 1);
   assert.deepEqual((await run('state')).watch, {});
-  assert.match((await run('state')).paused.likes, /关闭/);
-  assert.match((await run('state')).paused.favorites, /关闭/);
+  assert.equal((await run('state')).authorized, true);
+});
+
+test('旧页的迟到结果无效，权限撤销后不补开页面，只允许在本人主页接续', async t => {
+  const { tab, calls, run, alarm, events, row, pages, messages, revision } = await setupAPI(t, true);
+  const started = Promise.withResolvers(), gate = Promise.withResolvers();
+  calls.read = () => { started.resolve(); return gate.promise; };
+  pages.likes.unshift(row(7));
+  const tick = alarm();
+  await started.promise;
+  await events.close(3);
+  gate.resolve();
+  await tick;
+  chrome.permissions.contains = async () => false;
+  chrome.tabs.query = vi.fn();
+  await alarm();
+  assert.equal(chrome.tabs.query.mock.calls.length, 0);
+  assert.equal((await run('state')).autoResume, false);
+  assert.equal(messages.length, 0);
+  tab.id = 4;
+  tab.url = page + 'other';
+  await assert.rejects(run('resumeAPI', { revision, tabId: 4 }), /@demo/);
+  tab.url = page;
+  await run('resumeAPI', { revision, tabId: 4 });
+  await alarm();
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].items[0].id, row(7).id);
+});
+
+test('接续时任一列表失去交集就停发，不以新首屏覆盖原记录', async t => {
+  const { tab, events, run, alarm, row, pages, messages } = await setupAPI(t, true);
+  await events.close(3);
+  tab.id = 7;
+  chrome.tabs.query = async () => [tab];
+  pages.favorites.unshift(row(7));
+  pages.likes = [row(8)];
+  await alarm();
+  assert.equal(messages.length, 0);
+  const state = await run('state');
+  assert.equal(state.favorites, 2);
+  assert.match(state.paused.likes, /交集/);
+  assert.deepEqual(state.watch, {});
+});
+
+test('授权区分账号和应用，主动关闭后不能自动启动，清除后删除授权', async t => {
+  const { run, alarm, messages, revision, events } = await setupAPI(t, true);
+  await run('stop');
+  await events.close(3);
+  await alarm();
+  assert.deepEqual((await run('state')).watch, {});
+  assert.equal((await run('state')).authorized, true);
+  await run('prepareAPI', { revision });
+  await run('startAPI', { revision, autoResume: true });
+  assert.equal((await run('state')).autoResume, true);
+  const save = owner => run('setup', { owner, format: 'title', url: '', secret: '' });
+  await save('other');
+  assert.equal((await run('state')).authorized, false);
+  assert.deepEqual((await run('state')).watch, {});
+  await save('@Demo');
+  assert.equal((await run('state')).authorized, true);
+  chrome.runtime.sendNativeMessage = async (_, { appId }) => ({ appId, bound: true, recipients: ['oc_b'] });
+  await run('switchChannel', { appId: 'cli_other', revision: (await run('state')).revision });
+  assert.equal((await run('state')).authorized, false);
+  const next = (await run('state')).revision;
+  await run('prepareAPI', { revision: next });
+  await assert.rejects(run('startAPI', { revision: next }), /确认此账号/);
+  assert.equal(messages.length, 0);
+  chrome.permissions.remove = vi.fn(async () => true);
+  await run('clear');
+  assert.deepEqual(await chrome.storage.local.get('apiGrant/demo/cli_fixture'), {});
+});
+
+test('准备超时自动续期，首次拉取失败后保留准备状态，成功后彻底清除草稿', async t => {
+  const { run, calls, messages, revision } = await setupAPI(t);
+  await run('stop');
+  await run('prepareAPI', { revision });
+  const { apiDraft } = await chrome.storage.session.get('apiDraft');
+  await chrome.storage.session.set({ apiDraft: { ...apiDraft, expires: Date.now() - 1 } });
+  assert.equal((await run('startAPI', { revision })).renewed, true);
+  assert.equal((await run('state')).preparationExpired, false);
+  calls.failRead = 'likes';
+  await assert.rejects(run('startAPI', { revision }), /超时/);
+  assert.equal((await run('state')).preparingAPI, true);
+  calls.failRead = null;
+  await run('startAPI', { revision });
+  assert.equal((await run('state')).preparingAPI, false);
+  assert.equal(messages.length, 0);
 });
 
 test('接口网络失败不推进记录，恢复后只推新增，失去交集同时暂停两份列表', async t => {

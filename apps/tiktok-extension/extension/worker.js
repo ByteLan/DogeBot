@@ -2,8 +2,8 @@ import { batchLimit, compare, deliver, names, profileOwner, refreshChoices, sing
 import { readList } from './read-list.mjs';
 import { videoTitle } from './cards.mjs';
 import { checkUploader, coverPermission, coverURL, host, prepareItems } from './covers.mjs';
-import { readSnapshot, selectList, setNetworkMode } from './network.mjs';
-import { assertProfile, beforePreviousHead, capturePair, fetchPair, kinds, preparePair } from './api-watch.mjs';
+import { readSnapshot, selectList, setNetworkMode, tiktokPermission } from './network.mjs';
+import { assertProfile, beforePreviousHead, capturePair, fetchPair, findOrOpenProfile, kinds, preparePair, restorePreparation } from './api-watch.mjs';
 
 const local = chrome.storage.local;
 const session = chrome.storage.session;
@@ -51,11 +51,19 @@ async function setWatches(watch) {
 function watchingAPI(watch) {
   return kinds.some(kind => watch[kind]?.source === 'API');
 }
+// Remember only the user's choice. Never persist a request, cursor or active
+// subscription across browser sessions. A different app has different groups.
+const grantKey = config => 'apiGrant/' + config.owner + '/' + config.app.appId;
+async function grantFor(config) {
+  if (!config?.app) return;
+  const key = grantKey(config);
+  return (await local.get(key))[key];
+}
 function publicWatches(watch) {
   return Object.fromEntries(Object.entries(watch).map(([kind, task]) => {
     if (task.source !== 'API') return [kind, task];
-    const { tabId, checked, source, warning, rounds } = task;
-    return [kind, { tabId, checked, source, warning, rounds, count: task.head.length }];
+    const { tabId, checked, source, warning, rounds, autoResume } = task;
+    return [kind, { tabId, checked, source, warning, rounds, autoResume, count: task.head.length }];
   }));
 }
 
@@ -65,21 +73,74 @@ async function stopPair(reason) {
   await badge('!');
 }
 
+// Rotate the run on every move. Requests completing on the former tab must
+// not advance either list or send messages, including after a quick rebind.
+async function movePair(watch, tabId) {
+  const run = crypto.randomUUID();
+  for (const kind of kinds) {
+    const task = watch[kind];
+    task.run = run;
+    task.tabId = tabId;
+    task.warning = tabId === null ? '等待接续' : '正在核对原列表';
+    task.reconnecting = tabId !== null;
+  }
+  await setWatches(watch);
+}
+
+async function reconnect(watch, config, library, tabId) {
+  const first = watch.favorites;
+  if (first?.tabId !== null || first.run !== watch.likes?.run || !config?.app ||
+      first.revision !== config.revision || !library || library.pending) {
+    return stopPair('请核对配置和待确认的批次。');
+  }
+  if (tabId !== undefined) {
+    await assertProfile(tabId, config.owner);
+    await movePair(watch, tabId);
+    return watch;
+  }
+  if (!first.autoResume || await grantFor(config) !== 'auto') return;
+  const tab = await findOrOpenProfile(config.owner).catch(() => null);
+  if (!tab || !Number.isInteger(tab.id) || tab.incognito) return;
+  await movePair(watch, tab.id);
+  // onUpdated or the next alarm will take over for a newly created tab.
+  if (tab.status === 'complete' && !tab.pendingUrl) return watch;
+}
+
 async function startPair(msg, config, library) {
   if (!config.app || msg.revision !== config.revision || library.pending) throw Error('请核对应用、账号和待确认的推送。');
   const { owner, revision } = config;
   const { tabId } = msg;
-  if (msg.action === 'prepareAPI') {
+  async function prepare() {
     const expires = await preparePair(tabId, owner);
     await session.set({ apiDraft: { tabId, revision, expires } });
+  }
+  if (msg.action === 'prepareAPI') return prepare();
+  const { apiDraft } = await session.get('apiDraft');
+  if (!apiDraft || apiDraft.tabId !== tabId || apiDraft.revision !== revision) {
+    throw Error('准备页或设置已改变，请回到原主页核对。');
+  }
+  const autoResume = msg.autoResume === true;
+  if (autoResume && !await chrome.permissions.contains(tiktokPermission)) {
+    throw Error('自动接续需要 TikTok 站点权限，可取消勾选后仅在当前页开启。');
+  }
+  if (msg.action === 'recoveryChoice') {
+    await session.set({ apiDraft: { ...apiDraft, autoResume } });
     return;
   }
-  const { apiDraft } = await session.get('apiDraft');
-  if (apiDraft?.tabId !== tabId || apiDraft.revision !== revision || apiDraft.expires <= Date.now()) {
-    throw Error('请在原标签页重新准备接口。');
+  if (!await grantFor(config) && msg.authorize !== true) throw Error('请先确认此账号的接收范围。');
+  // A failed list load should not ask the same user to authorize again.
+  await local.set({ [grantKey(config)]: autoResume ? 'auto' : 'manual' });
+  let requests;
+  try {
+    if (apiDraft.expires > Date.now()) requests = await capturePair(tabId, owner, apiDraft.expires);
+  } catch (error) {
+    if (error.conflict) await session.set({ apiDraft: null });
+    throw error;
   }
-  const requests = await capturePair(tabId, owner);
-  await session.set({ apiDraft: null });
+  if (!requests) {
+    await prepare();
+    return { renewed: true };
+  }
   const pages = await fetchPair(tabId, owner, requests);
   const watch = {};
   const run = crypto.randomUUID();
@@ -88,12 +149,13 @@ async function startPair(msg, config, library) {
     const previous = new Set(library[kind]);
     const head = pages[kind].map(item => item.id);
     if (previous.size && !head.some(id => previous.has(id))) throw Error(names[kind] + '与本机记录无交集，请先核对账号。');
-    watch[kind] = { tabId, run, checked, source: 'API', request: requests[kind], head, rounds: 0 };
+    watch[kind] = { tabId, run, checked, revision, autoResume, source: 'API', request: requests[kind], head, rounds: 0 };
   }
   // Never let either list start sending until BOTH baselines are durable.
   for (const kind of kinds) remember(library, kind, pages[kind]);
   delete library.imported;
   await local.set({ library });
+  await session.set({ apiDraft: null });
   await setWatches(watch);
   await clearPause();
 }
@@ -267,6 +329,8 @@ async function handle(msg) {
   if (msg.action === 'sharePreview' || msg.action === 'shareCard') return shareList(msg, config, library, watch);
   if (msg.action === 'state') {
     const { apiDraft } = await session.get('apiDraft');
+    const grant = await grantFor(config);
+    const draft = apiDraft && apiDraft.revision === config?.revision && apiDraft.tabId === msg.tabId ? apiDraft : null;
     return {
       owner: config?.owner,
       network: Boolean(config?.network),
@@ -278,13 +342,16 @@ async function handle(msg) {
       format: config?.format || 'text', revision: config?.revision, missingCovers: library.missingCovers || 0,
       likes: library.likes.length, favorites: library.favorites.length, sent: library.sent,
       pending: library.pending, watch: publicWatches(watch), paused: await pauses(),
-      preparingAPI: Boolean(apiDraft && apiDraft.revision === config?.revision &&
-        apiDraft.tabId === msg.tabId && apiDraft.expires > Date.now())
+      authorized: Boolean(grant),
+      autoResume: (draft?.autoResume ?? (grant === 'auto')) && await chrome.permissions.contains(tiktokPermission),
+      preparingAPI: Boolean(draft),
+      preparationExpired: Boolean(draft && draft.expires <= Date.now())
     };
   }
   if (msg.action === 'clear') {
     await setWatches({});
     await setNetworkMode(config?.network && config.owner, null);
+    if (!config?.network) await chrome.permissions.remove(tiktokPermission).catch(() => {});
     if (config?.format === 'cover' || config?.app) await chrome.permissions.remove(coverPermission).catch(() => {});
     await local.clear();
     await clearPause();
@@ -354,11 +421,17 @@ async function handle(msg) {
     return badge(Object.keys(await pauses()).length ? '!' : '');
   }
   if (library.pending) throw Error('请先处理上次未确认的推送。');
-  if (msg.action === 'prepareAPI' || msg.action === 'startAPI') return startPair(msg, config, library);
+  if (msg.action === 'resumeAPI') {
+    if (msg.revision !== config.revision || !Number.isInteger(msg.tabId) ||
+        !watchingAPI(watch) || watch.favorites?.tabId !== null) throw Error('任务已改变，请重新打开拾集。');
+    await reconnect(watch, config, library, msg.tabId);
+    return;
+  }
   if (watchingAPI(watch)) {
     if (msg.action === 'tick') return;
     throw Error('登录态接口推送中。请先停止检查，再切换为网页模式。');
   }
+  if (['prepareAPI', 'startAPI', 'recoveryChoice'].includes(msg.action)) return startPair(msg, config, library);
   const automatic = msg.action === 'tick';
   if (automatic && watch[msg.kind]?.tabId !== msg.tabId) return;
   if (automatic) {
@@ -499,7 +572,7 @@ async function pollPair(initial) {
   let pages;
   let failure;
   try {
-    if (!config?.app || !first?.run || first.run !== initial.likes?.run ||
+    if (!config?.app || !first?.run || first.revision !== config.revision || first.run !== initial.likes?.run ||
         first.tabId !== initial.likes.tabId) throw Error('请重新绑定两份列表。');
     pages = await fetchPair(first.tabId, config.owner, {
       favorites: first.request, likes: initial.likes.request
@@ -513,6 +586,7 @@ async function pollPair(initial) {
     const { library, config: current } = await local.get(['library', 'config']);
     if (!current?.app || current.revision !== config?.revision || library?.pending) return stopPair('请核对配置和待确认的批次。');
     if (failure) {
+      if (failure.closed) return movePair(watch, null);
       const count = (first?.failures || 0) + 1;
       if (!failure.transient || count >= 3) return stopPair(failure.message);
       for (const kind of kinds) {
@@ -539,6 +613,7 @@ async function pollPair(initial) {
         const task = watch[kind];
         delete task.failures;
         delete task.warning;
+        delete task.reconnecting;
         task.rounds++;
         task.checked = checked;
         task.head = pages[kind].map(item => item.id);
@@ -547,6 +622,7 @@ async function pollPair(initial) {
       await local.set({ library });
       await setWatches(watch);
     } catch (error) {
+      if (error.closed && !library.pending) return movePair(watch, null);
       await stopPair(error.message);
     }
   });
@@ -556,6 +632,17 @@ chrome.alarms.onAlarm.addListener(async event => {
   if (event.name !== alarm) return;
   await trusted;
   const initial = await watches();
+  if (initial.favorites?.source === 'API' && initial.favorites.tabId === null) {
+    if (!initial.favorites.autoResume) return;
+    const ready = await serial(async () => {
+      const watch = await watches();
+      if (watch.favorites?.run !== initial.favorites.run) return;
+      const { config, library } = await local.get(['config', 'library']);
+      return reconnect(watch, config, library);
+    });
+    if (ready) return pollPair(ready);
+    return;
+  }
   if (watchingAPI(initial)) return pollPair(initial);
   return serial(async () => {
     const current = await watches();
@@ -571,7 +658,18 @@ chrome.alarms.onAlarm.addListener(async event => {
 // changing the recipient can invalidate this refresh while the tab is loading.
 const restoring = new Set();
 async function finishReload(tabId) {
-  const entry = Object.entries(await watches()).find(([, task]) => task.tabId === tabId && task.refreshingAt);
+  const { apiDraft } = await session.get('apiDraft');
+  if (apiDraft?.tabId === tabId && apiDraft.expires > Date.now()) {
+    const { config } = await local.get('config');
+    if (config?.app && config.revision === apiDraft.revision) {
+      // A navigation destroys the observer. A later click can also restore
+      // it if Chrome did not yet allow injection when the tab finished loading.
+      await restorePreparation(tabId, config.owner, apiDraft.expires).catch(() => {});
+    }
+  }
+  const watch = await watches();
+  if (watch.favorites?.reconnecting && watch.favorites.tabId === tabId) return pollPair(watch);
+  const entry = Object.entries(watch).find(([, task]) => task.tabId === tabId && task.refreshingAt);
   if (!entry) return;
   const [kind, { refreshingAt }] = entry;
   const key = tabId + '/' + refreshingAt;
@@ -599,8 +697,10 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.status === 'complete') return finishReload(tabId);
 });
 chrome.tabs.onRemoved.addListener(tabId => serial(async () => {
+  const { apiDraft } = await session.get('apiDraft');
+  if (apiDraft?.tabId === tabId) await session.set({ apiDraft: null });
   const watch = await watches();
   const kind = Object.keys(watch).find(k => watch[k].tabId === tabId);
-  if (kind && watchingAPI(watch)) return stopPair('接口绑定页已关闭，请重新开启。');
+  if (kind && watchingAPI(watch)) return movePair(watch, null);
   if (kind) await pause(kind, '标签页已关闭，请重新打开并开启自动推送。');
 }));

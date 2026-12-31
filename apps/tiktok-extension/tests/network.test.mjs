@@ -135,6 +135,51 @@ test('两个已绑定的接口只用同源参数轮询，不读取 DOM、缓存�
   expect(send).toHaveBeenCalledTimes(2);
 });
 
+test('准备时刷新个人主页，找回本次准备后的首屏请求，缺失时自动继续观察', async t => {
+  vi.useFakeTimers();
+  const pair = Symbol.for('dogebot.session-pair.v1');
+  t.onTestFinished(() => {
+    globalThis[pair]?.stop();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  const resource = (path, time = 2000, user = 'demo') => ({
+    initiatorType: 'fetch', startTime: time,
+    name: new URL(path + '&secUid=' + user + '&device_id=drop&msToken=private', page).href
+  });
+  const like = '/api/favorite/item_list/?cursor=0';
+  const entries = [resource(saved), resource(like, 1, 'other'), resource(like + '&cursor=9')];
+  let update;
+  vi.stubGlobal('location', new URL(page));
+  vi.stubGlobal('performance', { timeOrigin: Date.now() - 1000, getEntriesByType: () => entries });
+  vi.stubGlobal('PerformanceObserver', class {
+    constructor(cb) { update = cb; }
+    observe() {}
+    disconnect() {}
+  });
+  const send = vi.fn();
+  vi.stubGlobal('fetch', send);
+  const { expires } = await checkSessionList('demo', null, 'prepare');
+  globalThis[pair].stop();
+  vi.advanceTimersByTime(3000);
+  const collect = () => checkSessionList('demo', null, 'collect', expires);
+  expect((await collect()).error).toMatch(/等待已赞/);
+  update({ getEntries: () => [resource(like)] });
+  const { requests } = await collect();
+  expect(requests.likes).toContain('secUid=demo');
+  expect(JSON.stringify(requests)).not.toMatch(/device_id|msToken|other/);
+  globalThis[pair].stop();
+  entries.push(resource(like));
+  expect((await collect()).requests).toEqual(requests);
+  globalThis[pair].stop();
+  entries.push(resource(like, 2500, 'other'));
+  expect((await collect()).conflict).toBe(true);
+  vi.advanceTimersByTime(120000);
+  expect((await collect()).expired).toBe(true);
+  expect(send).not.toHaveBeenCalled();
+});
+
 test('读取副本，保留原始 Promise 和页面响应，只把视频摘要存入临时缓存', async () => {
   const items = body();
   items.itemList.push({ ...items.itemList[0], imagePost: {} }, { id: Number(id) });

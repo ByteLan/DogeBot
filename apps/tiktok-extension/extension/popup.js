@@ -89,10 +89,13 @@ async function load(message = '') {
   state = await call('state');
   displaySettings(!state.owner);
   if (!state.owner) return;
+  const api = state.watch.favorites?.source === 'API' && state.watch.likes?.source === 'API';
+  const waiting = api && state.watch.likes.tabId === null;
+  text('stop', api ? '关闭监听' : '停止检查');
   text('user', '@' + state.owner);
   text('target', state.destination || '仅本地预览');
   text('delivery', (state.app ? '单视频发链接 · 其他发' : '') + (formats[state.format] || formats.text) +
-    (Object.keys(state.watch).length ? ' · 自动推送已开启' : ' · 自动推送已关闭') +
+    (waiting ? ' · 等待接续' : Object.keys(state.watch).length ? ' · 自动推送已开启' : ' · 自动推送已关闭') +
     (state.format === 'cover' && state.missingCovers ? ' · 上批有 ' + state.missingCovers + ' 条无封面' : ''));
   for (const key of ['favorites', 'likes', 'sent']) text(key, state[key]);
   const tasks = Object.entries(state.watch).map(([kind, watch]) => taskLabel(kind, watch));
@@ -105,15 +108,26 @@ async function load(message = '') {
   text('watchText', tasks.join('\n'));
   let onProfile = false;
   try { onProfile = profileOwner(tab?.url) === state.owner; } catch { /* Outside the configured profile. */ }
-  const api = state.watch.favorites?.source === 'API' && state.watch.likes?.source === 'API';
+  if (onProfile && !api && !state.pending && state.preparingAPI && state.preparationExpired) {
+    await call('prepareAPI', { revision: state.revision });
+    notice('上次准备已过期，已自动重新开始。');
+  }
   show('apiPanel', Boolean(state.app));
   show('prepareAPI', onProfile && !api && !state.preparingAPI);
   show('startAPI', onProfile && !api && state.preparingAPI);
+  show('recoveryChoice', onProfile && !api && state.preparingAPI);
+  show('resumeAPI', onProfile && waiting);
+  el('autoResume').checked = state.autoResume;
   show('webPanel', !api && !state.preparingAPI);
   show('sessionCheck', onProfile && !api);
-  if (api) {
+  if (waiting) {
+    text('apiHint', state.watch.likes.autoResume && state.autoResume
+      ? '下轮检查会自动接续，保留原来的检查位置。'
+      : '请打开 @' + state.owner + ' 的个人主页，点「在此主页继续监听」。无需重新准备。');
+  } else if (api) {
     text('apiHint', '每分钟直接请求两份列表，已完成 ' + state.watch.likes.rounds +
-      ' 轮。只推新增，同一作品只发一次。请保留绑定的个人主页，无需刷新或切换列表。');
+      ' 轮。只推新增，同一作品只发一次。' + (state.watch.likes.autoResume && state.autoResume
+        ? '关闭主页后自动接续。' : '请保留此主页，关页后可在本人主页接续。'));
   } else if (state.preparingAPI) {
     text('apiHint', '关闭弹窗，在本页依次打开收藏和已赞。等待两份列表加载后，在两分钟内回来开启。已有作品只记录，不发送。');
   } else {
@@ -229,10 +243,24 @@ action('prepareAPI', async () => {
   await call('prepareAPI', { revision: state.revision });
   await load('已准备。现在请依次打开收藏和已赞。');
 });
+action('autoResume', async () => {
+  const box = el('autoResume');
+  if (box.checked && !await chrome.permissions.request(tiktokPermission).catch(() => false)) {
+    box.checked = false;
+    notice('未授权自动接续，仍可在本页开启监听。');
+  }
+  await call('recoveryChoice', { revision: state.revision, autoResume: box.checked });
+}, 'change');
+action('resumeAPI', async () => {
+  await call('resumeAPI', { revision: state.revision });
+  await load('已接续，下轮检查会从上次成功的位置开始。');
+});
 action('startAPI', async () => {
-  if (!confirm('将 @' + state.owner + ' 的新增收藏和点赞发到 ' + state.destination +
-    '？每分钟请求一次两份列表，替换原有网页任务。已有作品只记录，收藏和点赞共同去重。')) return;
-  await call('startAPI', { revision: state.revision });
+  if (!state.authorized && !confirm('授权将 @' + state.owner + ' 的新增收藏和点赞发到 ' + state.destination +
+    '？已有作品只记录，收藏和点赞共同去重。本机将记住该账号和机器人的授权，可在首页关闭监听。')) return;
+  const result = await call('startAPI', { revision: state.revision, authorize: !state.authorized,
+    autoResume: el('autoResume').checked });
+  if (result?.renewed) return load('已自动重新准备，请在本页依次打开收藏和已赞。');
   await load('已启用登录态接口推送。本次只记录，未发送消息。');
 });
 action('sessionCheck', async () => {
@@ -285,7 +313,11 @@ action('watch', async () => {
   await call('watch', { ...context, refreshMinutes });
   await load(refreshMinutes ? '自动推送已开启。请把此标签页留在后台。' : '自动推送已开启。保持该列表打开，等网页更新后检查。');
 });
-action('stop', async () => { await call('stop'); await load('已停止所有自动检查。'); });
+action('stop', async () => {
+  const api = state.watch.likes?.source === 'API';
+  await call('stop');
+  await load(api ? '监听已关闭，不再自动接续。已保留授权与去重记录。' : '已停止所有自动检查。');
+});
 action('retry', async () => { await call('retry', { batch: state.pending.batch }); await load('群机器人已确认接收。'); });
 action('discard', async () => { await call('discard', { batch: state.pending.batch }); await load('已跳过本批。'); });
 load().catch(err => notice(err.message, true));

@@ -2,12 +2,32 @@ import { batchLimit, names, profileOwner, videoLinks } from './core.mjs';
 import { coverURL } from './covers.mjs';
 import { videoTitle } from './cards.mjs';
 import { checkSessionList } from './session-check.mjs';
+import { profileMatches, tiktokPermission } from './network.mjs';
 
 export const kinds = Object.keys(names);
 
 export async function assertProfile(tabId, owner) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (!tab?.url || tab.pendingUrl || profileOwner(tab.url) !== owner) throw Error('请保持 @' + owner + ' 的个人主页打开。');
+  if (!tab) throw Object.assign(Error('绑定页已关闭。'), { closed: true });
+  if (tab.incognito || !tab.url || profileOwner(tab.url) !== owner) throw Error('请保持 @' + owner + ' 的个人主页打开。');
+  if (tab.pendingUrl || tab.status === 'loading') {
+    throw Object.assign(Error('个人主页正在加载。'), { transient: true });
+  }
+}
+
+// Only called for a running, explicitly opted-in subscription. Never activate
+// a tab or navigate an existing page to a different account.
+export async function findOrOpenProfile(owner) {
+  if (!await chrome.permissions.contains(tiktokPermission)) return null;
+  const tabs = await chrome.tabs.query({ url: profileMatches(owner), windowType: 'normal' });
+  const profile = tabs.find(tab => {
+    if (tab.incognito || tab.pendingUrl || !tab.url || tab.discarded) return false;
+    try { return profileOwner(tab.url) === owner; } catch { return false; }
+  });
+  if (profile) return profile;
+  const window = (await chrome.windows.getAll({ windowTypes: ['normal'] })).find(w => !w.incognito);
+  if (!window) return null;
+  return chrome.tabs.create({ windowId: window.id, active: false, url: 'https://www.tiktok.com/@' + owner });
 }
 
 async function inProfile(tabId, owner, kind, operation, request = null) {
@@ -17,8 +37,10 @@ async function inProfile(tabId, owner, kind, operation, request = null) {
   const data = frame?.result;
   if (!data || data.error) {
     const prefix = kind ? names[kind] + ' · ' : '';
-    const error = Error(prefix + (data?.error || '个人主页不可用，请重新绑定接口。'));
-    error.transient = data?.transient === true;
+    if (!data) await assertProfile(tabId, owner);
+    const error = Error(prefix + (data?.error || '暂时无法访问主页，请检查页面和站点权限。'));
+    error.transient = !data || data.transient === true;
+    error.conflict = data?.conflict === true;
     throw error;
   }
   return data;
@@ -31,9 +53,15 @@ export async function preparePair(tabId, owner) {
   return expires;
 }
 
-export async function capturePair(tabId, owner) {
+export async function restorePreparation(tabId, owner, expires) {
   await assertProfile(tabId, owner);
-  const { requests } = await inProfile(tabId, owner, null, 'collect');
+  await inProfile(tabId, owner, null, 'restore', expires);
+}
+
+export async function capturePair(tabId, owner, expires) {
+  await assertProfile(tabId, owner);
+  const { requests, expired } = await inProfile(tabId, owner, null, 'collect', expires);
+  if (expired) return null;
   if (!requests?.favorites || !requests?.likes) throw Error('请先打开收藏和已赞。');
   return requests;
 }

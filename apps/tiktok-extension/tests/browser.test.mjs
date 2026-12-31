@@ -120,7 +120,7 @@ test('弹窗授权、接口预览、刷新后恢复列表、网页回退、重�
         storage: { local: area(), session: area() },
         permissions: {async request() {return true;}, async contains() {return true;}, async remove() {return true;}},
         tabs: {
-          async query() { return [{id: 3}]; },
+          async query() { return [{id: 3, url: 'https://www.tiktok.com/@demo'}]; },
           async get() { return {url: 'https://www.tiktok.com/@demo', active: !window.mockBackground, status: 'complete'}; },
           async reload(id) { window.mockReload = id; },
           onUpdated: { addListener(fn) { window.onUpdate = fn; } },
@@ -340,6 +340,40 @@ test('弹窗授权、接口预览、刷新后恢复列表、网页回退、重�
     assert.deepEqual(cards[0].card, cards[1].card);
     assert.equal(cards[0].card.card_link.url, 'https://www.tiktok.com' + videoPath(2).split('?')[0]);
     assert.equal(cards[0].card.body.elements[0].img_key, 'img_mock_cover');
+    // The first setup page is destroyed before activation. A second start
+    // should reuse the grant but still require an explicit click after stop.
+    await click('scan');
+    await wait('暂无新增');
+    await popup.evaluate(async () => {
+      const { config } = await chrome.storage.local.get('config');
+      config.app = { appId: 'cli_demo', name: 'demo', cutoverAt: Date.now() };
+      await chrome.storage.local.set({ config });
+      window.confirmations = [];
+      window.confirm = message => { window.confirmations.push(message); return true; };
+    });
+    await click('back');
+    responseIds = [2, 1];
+    for (const first of [true, false]) {
+      await click('prepareAPI');
+      await wait('已准备');
+      if (first) {
+        await popup.check('#autoResume');
+        await profile.reload();
+      }
+      await profile.evaluate(async () => {
+        await Promise.all(['/api/favorite/item_list/', '/api/user/collect/item_list/'].map(async path =>
+          (await fetch(path + '?cursor=0&secUid=demo')).json()));
+      });
+      assert.ok(await popup.isChecked('#autoResume'));
+      await click('startAPI');
+      await wait('已启用登录态接口推送');
+      await wait('关闭主页后自动接续。');
+      assert.equal(await popup.locator('#stop').innerText(), '关闭监听');
+      await click('stop');
+      await wait('监听已关闭');
+    }
+    assert.equal(await popup.evaluate(() => window.confirmations.length), 1);
+    assert.equal(await popup.evaluate(() => window.mockMessages.length), 2);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 }, 25000);

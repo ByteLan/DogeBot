@@ -1,7 +1,7 @@
 const registration = 'dogebot-tiktok-lists';
 export const tiktokPermission = { origins: ['https://www.tiktok.com/*'] };
 
-function profileMatches(owner) {
+export function profileMatches(owner) {
   return ['', '/', '?*', '/?*'].map(suffix => 'https://www.tiktok.com/@' + owner + suffix);
 }
 
