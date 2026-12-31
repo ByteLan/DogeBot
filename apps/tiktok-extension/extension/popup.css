@@ -1,0 +1,48 @@
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+:root { color-scheme: light; --ink: #162f2b; --soft: #52675f; --green: #116353; --line: #dbe5e0 }
+body {
+  width: 372px; margin: 0; padding: 18px 20px 0; background: #fcfdfb; color: var(--ink);
+  font: 14px/1.55 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+header, .line, .row, #watching { display: flex; align-items: center; gap: 9px }
+header { border-bottom: 1px solid var(--line); padding-bottom: 14px }
+h1 { font-size: 19px; margin: 0; letter-spacing: 1px }
+h2 { font-size: 16px; margin: 17px 0 4px }
+p { font-size: 13px; margin: 5px 0 12px; color: var(--soft) }
+.sub, footer { color: var(--soft); font-size: 12px; font-weight: 400 }
+.line { justify-content: space-between; margin-top: 14px; gap: 4px }
+#user { text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+#target { max-width: 73%; text-align: right; overflow-wrap: anywhere }
+.stats { display: grid; grid-template-columns: repeat(3,1fr); background: #e7f4ed; border-radius: 12px; margin-top: 12px; padding: 13px 0 }
+.stats div { font-size: 12px; text-align: center; color: #375a50 }
+.stats div + div { border-left: 1px solid #c7dfd3 }
+.stats b { display: block; font: 600 23px/1.25 system-ui; color: #0f493c; margin-bottom: 3px }
+#watching { margin-top: 12px; font-size: 12px; white-space: pre-line; color: var(--green); background: #f1f6f2; border-radius: 9px; padding: 9px 11px }
+#watchText { line-height: 1.7 }
+#watchText::before { content: ""; display: inline-block; height: 7px; width: 7px; background: #1c8668; border-radius: 50%; margin: 0 6px 1px 0 }
+#paused { white-space: pre-line }
+button, input, select { width: 100%; min-width: 0; font: inherit; border-radius: 9px; border: 1px solid #ccdcd3; color: var(--ink); background: white; padding: 9px 11px }
+select { cursor: pointer }
+input[type=checkbox] { width: auto; accent-color: var(--green) }
+input:focus-visible, button:focus-visible, select:focus-visible { outline: 2px solid #219b80; outline-offset: 1px }
+button { margin-top: 7px; cursor: pointer; font-weight: 550; white-space: nowrap }
+button:hover { background: #eaf4ee }
+button:disabled { opacity: .55; cursor: wait }
+button.primary { background: var(--green); color: white; border-color: transparent; margin-top: 4px; padding: 10px }
+button.primary:hover { background: #0b4f42 }
+button.quiet { width: auto; margin: 0 0 0 auto; font-size: 13px; color: var(--green); background: transparent; border: 0; padding: 6px 4px }
+button.quiet:hover { text-decoration: underline }
+button.center { display: block; margin: 8px auto 0 }
+button.danger { color: #a33f26; display: block; margin: 9px auto 0 }
+label { display: block; font-size: 13px; margin: 12px 0 4px; font-weight: 550 }
+.networkChoice { display: flex; align-items: center; gap: 5px }
+.networkChoice input { margin: 0 }
+#source { color: var(--green); margin-bottom: 5px }
+ol a span { display: block; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+form p { margin-top: 12px }
+ol { padding: 0; list-style: none; max-height: 115px; overflow-y: auto; margin: 0 0 8px }
+a { display: block; padding: 5px 1px; border-bottom: 1px solid var(--line); color: #166b5e; font: 12px/1.6 system-ui; overflow-wrap: anywhere }
+#notice, #paused { padding: 9px 10px; margin-top: 12px; border-radius: 8px; font-size: 13px; background: #e7f4ed; overflow-wrap: anywhere }
+#notice.error, #paused { color: #8f381d; background: #fff0e5 }
+footer { margin-top: 17px; padding: 10px 0 13px; border-top: 1px solid var(--line); text-align: center }

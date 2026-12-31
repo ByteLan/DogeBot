@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>拾集 · TikTok 到飞书</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/48.png" width="34" height="34" alt="">
+    <h1>拾集</h1>
+    <span class="sub">TikTok 同步</span>
+    <button id="toggle" class="quiet" hidden>设置</button>
+  </header>
+  <div id="notice" role="status" hidden></div>
+  <section id="home" hidden>
+    <div class="line"><strong id="user"></strong><span class="sub" id="target"></span></div>
+    <div class="sub" id="delivery"></div>
+    <div class="stats">
+      <div><b id="favorites"></b>收藏已记录</div>
+      <div><b id="likes"></b>点赞已记录</div>
+      <div><b id="sent"></b>已推送</div>
+    </div>
+    <div id="watching" hidden>
+      <span id="watchText"></span><button id="stop" class="quiet">停止检查</button>
+    </div>
+    <div id="paused" role="status" hidden></div>
+    <div id="start">
+      <div id="apiPanel" hidden>
+        <h2>收藏和点赞 · 登录态接口</h2>
+        <p id="apiHint"></p>
+        <button id="prepareAPI" class="primary" hidden>准备收藏和点赞接口</button>
+        <div id="recoveryChoice" hidden>
+          <label class="networkChoice"><input type="checkbox" id="autoResume"> 关闭主页后自动接续</label>
+          <p class="sub">允许访问 www.tiktok.com 后，会复用本账号的主页。没有可用主页时在后台打开一个。</p>
+        </div>
+        <button id="startAPI" class="primary" hidden>开启双列表接口推送</button>
+        <button id="resumeAPI" class="primary" hidden>在此主页继续监听</button>
+      </div>
+      <div id="webPanel">
+        <h2>检查个人主页</h2>
+        <p>打开自己的收藏或点赞，回到列表顶部。首次记录不发消息，之后可预览新增或开启自动推送。</p>
+        <button id="scan" class="primary">检查当前列表</button>
+        <button id="sessionCheck" class="quiet center" hidden>只读验证登录态接口</button>
+        <button id="test" class="quiet center" hidden>向群机器人发送测试消息</button>
+      </div>
+    </div>
+    <div id="choose" hidden>
+      <h2>请确认当前列表</h2>
+      <p>页面未提供明确的列表标记。手动模式只支持预览和确认发送，请逐条核对链接。</p>
+      <div class="row"><button id="fav">我在收藏页</button><button id="like">我在点赞页</button></div>
+    </div>
+    <div id="review" hidden>
+      <h2 id="summary"></h2>
+      <div id="source" class="sub" hidden></div>
+      <p id="explain"></p>
+      <ol id="links"></ol>
+      <button class="primary" id="send" hidden></button>
+      <div id="watchOptions" hidden>
+        <label for="refresh">网页刷新方式</label>
+        <select id="refresh">
+          <option value="0">只检查已加载的内容</option>
+          <option value="5">后台每 5 分钟刷新一次</option>
+          <option value="10">后台每 10 分钟刷新一次</option>
+          <option value="15">后台每 15 分钟刷新一次</option>
+        </select>
+        <p id="refreshHint"></p>
+        <button class="primary" id="watch">开启自动推送</button>
+      </div>
+      <button id="baseline" hidden>静默记录当前列表</button>
+      <button id="share" hidden>首次接入 · 手动分享</button>
+      <button class="primary" id="retry" hidden>重试推送</button>
+      <button id="discard" hidden>已处理，跳过这批</button>
+    </div>
+    <button class="quiet center" id="back" hidden>返回首页</button>
+  </section>
+  <form id="settings" hidden>
+    <h2>设置同步</h2>
+    <p>只需填写用户名就能先在本地预览。</p>
+    <label for="owner">TikTok 用户名</label>
+    <input id="owner" autocomplete="off" placeholder="@username" required maxlength="33">
+    <label class="networkChoice"><input type="checkbox" id="network"> 优先读取接口响应</label>
+    <div class="sub">授权后仅在此个人主页监听收藏和点赞。启用后刷新一次，未命中时使用网页链接。</div>
+    <button id="connect" type="button">应用机器人 · 连接与查群</button>
+    <p id="appHint" hidden></p>
+    <div id="webhookFields">
+    <label for="url">飞书或 Lark 群机器人 Webhook</label>
+    <input id="url" type="password" autocomplete="off" placeholder="可留空，仅本地预览">
+    <label for="secret">签名密钥 <span class="sub">选填</span></label>
+    <input id="secret" type="password" autocomplete="off" placeholder="机器人开启签名校验时填写">
+    <label id="removeWrap" hidden><input type="checkbox" id="removeSecret"> 清除原签名密钥</label>
+    </div>
+    <label for="format">群消息格式</label>
+    <select id="format">
+      <option value="text">视频链接</option>
+      <option value="title">标题卡片</option>
+      <option value="cover">封面卡片</option>
+    </select>
+    <div class="sub" id="formatHint" hidden>仅推送时读取缩略图，由本机助手上传到飞书。封面缺失时发标题卡片。保存不启动自动推送。</div>
+    <p>配置保存在本机，密钥未额外加密。更换账号或群地址会重置记录。保存后需重新开启自动推送。</p>
+    <button class="primary" type="submit">保存设置</button>
+    <button type="button" class="quiet danger" id="clear" hidden>清除本地数据</button>
+  </form>
+  <footer>列表记录保存在本机 · 不读取 Cookie</footer>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

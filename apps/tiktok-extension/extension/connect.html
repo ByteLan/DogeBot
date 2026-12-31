@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>拾集 · 应用机器人</title>
+  <link rel="stylesheet" href="popup.css">
+  <link rel="stylesheet" href="connect.css">
+</head>
+<body>
+  <header>
+    <img src="icons/48.png" alt="" width="34" height="34">
+    <h1>拾集</h1><span class="sub">应用机器人</span>
+    <button id="refresh" class="quiet">重新检查</button>
+  </header>
+  <div id="notice" role="status">正在检查本机助手…</div>
+  <section id="details" hidden>
+    <h2 id="name"></h2>
+    <div id="appId" class="sub"></div>
+    <div id="bind" hidden>
+      <label for="credential">App Secret</label>
+      <input id="credential" type="password" autocomplete="off" maxlength="128" spellcheck="false" placeholder="粘贴上方应用的密钥">
+      <p>仅用于创建本机 lark-cli 独立配置，使用机器人身份。密钥不写入扩展存储，不切换默认账号。</p>
+      <button id="add" class="primary">绑定并查群</button>
+    </div>
+    <div id="ready" hidden>
+      <p id="groups"></p>
+      <p>接收范围包括该应用加入的所有组织内公开群和私有群，群成员能看到作品标题、作者、链接及可用封面。每批发送前重新查群。</p>
+      <button id="enable" class="primary" hidden>切换到此应用 · 保持自动推送关闭</button>
+    </div>
+  </section>
+  <a href="share.html?kind=favorites" id="share" hidden>首次接入 · 手动分享已有收藏到一个群 ↗</a>
+  <a href="share.html?kind=likes" id="shareLikes" hidden>首次接入 · 手动分享已有点赞到一个群 ↗</a>
+  <button id="restore" hidden>切回原单群通道</button>
+  <footer>切换通道会停止检查，保留历史和原群配置。使用应用机器人时，请新开本人主页，点击拾集的「准备收藏和点赞接口」。开启后首次只记录，之后只推新增。此页不会发送群消息。</footer>
+  <script type="module" src="connect.js"></script>
+</body>
+</html>
